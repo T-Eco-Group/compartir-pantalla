@@ -13,6 +13,7 @@ let miPantalla = null;    // MediaStream si estoy presentando
 let emisor = null;        // codifica y sube mi pantalla
 let receptor = null;      // decodifica y dibuja la pantalla de otro
 let saliendo = false;
+let sinLeer = 0;          // mensajes del chat que llegaron con la pestaña escondida
 // Para diagnosticar el retraso por tramos (ms): codificar (presentador), red (envío → llegada; solo
 // exacto si ambos relojes coinciden), decodificar y esperar a dibujarse.
 const stats = { cuadros: 0, decodificados: 0, ancho: 0, alto: 0, retrasoMs: 0, codificarMs: 0, redMs: 0, decodificarMs: 0, dibujarMs: 0 };
@@ -180,6 +181,7 @@ function alMensaje(m) {
       for (const p of m.peers) gente.set(p.id, p.name);
       presentador = m.presenter;
       $('#estado-punto').className = 'punto ok';
+      pintarChat(m.chat || []);
       if (m.rtc) abrirCanalLocal().catch(() => {});
       if (miPantalla) mandar({ type: 'start-present' }); // se cayó la conexión mientras presentaba: retomo
       else if (presentador) receptor = new Receptor();
@@ -235,6 +237,18 @@ function alMensaje(m) {
       break;
 
     case 'camino':
+      break;
+
+    case 'chat-lento':
+      aviso('Vas muy rápido: espera unos segundos para seguir escribiendo');
+      break;
+
+    case 'chat':
+      agregarMensaje(m);
+      if (m.id !== yo) {
+        if (document.hidden) { sinLeer++; pintar(); }
+        if (document.fullscreenElement) aviso(`${m.name}: ${m.text}`);
+      }
       break;
 
     case 'ack-sub':
@@ -715,7 +729,78 @@ function pintar() {
     $('#vacio-titulo').textContent = presentador ? `${gente.get(presentador)} está presentando` : 'Nadie está presentando';
     $('#vacio-texto').textContent = receptor?.error || (presentador ? 'Conectando…' : 'Cuando alguien comparta su pantalla, aparecerá aquí.');
   }
-  document.title = presentador && presentador !== yo ? `${gente.get(presentador)} presenta · ${sala}` : `${sala} · Pantalla Compartida`;
+  document.title = (sinLeer ? `(${sinLeer}) ` : '') +
+    (presentador && presentador !== yo ? `${gente.get(presentador)} presenta · ${sala}` : `${sala} · Pantalla Compartida`);
+}
+
+// ---------- Chat ----------
+$('#form-chat').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const entrada = $('#in-chat');
+  const texto = entrada.value.trim();
+  if (!texto) return;
+  if (!enLinea()) return aviso('Sin conexión: el mensaje no se envió');
+  mandar({ type: 'chat', text: texto });
+  entrada.value = '';
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && sinLeer) { sinLeer = 0; pintar(); }
+});
+
+// En pantalla completa solo se ve el escenario: los avisos (y los mensajes del chat) se muestran dentro.
+document.addEventListener('fullscreenchange', () => {
+  (document.fullscreenElement || document.body).append($('#avisos'));
+});
+
+let ultimoMsg = null; // { id, t } del último mensaje pintado, para agrupar los seguidos de la misma persona
+
+function pintarChat(lista) {
+  const caja = $('#mensajes');
+  caja.replaceChildren($('#chat-vacio'));
+  ultimoMsg = null;
+  for (const m of lista) agregarMensaje(m);
+}
+
+function agregarMensaje(m) {
+  const caja = $('#mensajes');
+  const abajo = caja.scrollHeight - caja.scrollTop - caja.clientHeight < 40;
+  $('#chat-vacio').hidden = true;
+  const d = document.createElement('div');
+  d.className = 'msg';
+  // Mensajes seguidos de la misma persona (en menos de 3 min) van juntos, sin repetir el nombre.
+  if (!ultimoMsg || ultimoMsg.id !== m.id || m.t - ultimoMsg.t > 180_000) {
+    d.classList.add('nuevo-autor');
+    const cab = document.createElement('div');
+    cab.className = 'cab';
+    const autor = document.createElement('span');
+    autor.className = 'autor';
+    autor.style.color = color(m.id);
+    autor.textContent = m.id === yo ? 'Tú' : m.name;
+    const hora = document.createElement('time');
+    hora.textContent = new Date(m.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    cab.append(autor, hora);
+    d.append(cab);
+  }
+  ultimoMsg = { id: m.id, t: m.t };
+  const texto = document.createElement('div');
+  texto.className = 'texto';
+  // Los enlaces se pueden abrir con un clic (todo lo demás va como texto, nunca como HTML).
+  for (const parte of String(m.text).split(/(https?:\/\/[^\s]+)/)) {
+    if (/^https?:\/\//.test(parte)) {
+      const a = document.createElement('a');
+      a.href = parte;
+      a.textContent = parte;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      texto.append(a);
+    } else if (parte) {
+      texto.append(parte);
+    }
+  }
+  d.append(texto);
+  caja.append(d);
+  if (abajo || m.id === yo) caja.scrollTop = caja.scrollHeight;
 }
 
 function aviso(texto) {

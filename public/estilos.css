@@ -64,7 +64,7 @@ input:focus { outline: 2px solid var(--azul); outline-offset: -1px; border-color
 .punto.ok { background: var(--verde); }
 .punto.mal { background: var(--rojo); }
 
-.cuerpo { display: grid; grid-template-columns: 1fr 240px; min-height: 0; }
+.cuerpo { display: grid; grid-template-columns: 1fr 300px; min-height: 0; }
 .escenario {
   position: relative; background: #000; min-height: 0;
   display: grid; place-items: center; overflow: hidden;
@@ -78,9 +78,15 @@ input:focus { outline: 2px solid var(--azul); outline-offset: -1px; border-color
   padding: 5px 10px; border-radius: 8px; font-size: 13px; font-weight: 600;
 }
 
-.lista { border-left: 1px solid var(--borde); background: var(--panel); padding: 14px; overflow-y: auto; }
-.lista h3 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--gris); }
-.lista ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.lista {
+  border-left: 1px solid var(--borde); background: var(--panel); min-height: 0;
+  display: flex; flex-direction: column;
+}
+.lista h3, .lista summary { margin: 0 0 10px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--gris); }
+.lista summary { cursor: pointer; }
+.gente { padding: 14px 14px 10px; border-bottom: 1px solid var(--borde); flex: none; }
+.gente:not([open]) summary { margin: 0; }
+.lista ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 28vh; overflow-y: auto; }
 .lista li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; }
 .lista li.yo { background: var(--panel2); }
 .avatar {
@@ -88,6 +94,22 @@ input:focus { outline: 2px solid var(--azul); outline-offset: -1px; border-color
   display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #fff;
 }
 .lista .nombre { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Chat */
+.chat { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 14px 14px 12px; }
+.chat h3 { flex: none; }
+.mensajes { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 2px; }
+.chat-vacio { margin: auto 0; text-align: center; font-size: 13px; }
+.msg { padding: 2px 0; overflow-wrap: anywhere; }
+.msg + .msg.nuevo-autor { margin-top: 8px; }
+.msg .cab { display: flex; align-items: baseline; gap: 6px; font-size: 13px; }
+.msg .autor { font-weight: 700; }
+.msg time { font-size: 11px; color: var(--gris); }
+.msg .texto { white-space: pre-wrap; }
+.msg a { color: #93c5fd; }
+.escribir { display: flex; gap: 8px; margin-top: 10px; flex: none; }
+.escribir input { flex: 1; min-width: 0; padding: 9px 11px; }
+.escribir .btn { padding: 9px 11px; }
+
 .chip { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 99px; background: var(--azul); color: #fff; }
 
 .controles {
@@ -99,11 +121,14 @@ input:focus { outline: 2px solid var(--azul); outline-offset: -1px; border-color
 .aviso {
   background: var(--panel2); border: 1px solid var(--borde); padding: 9px 14px;
   border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.4); animation: entra .2s ease-out;
+  max-width: min(90vw, 480px); overflow-wrap: anywhere;
 }
 @keyframes entra { from { opacity: 0; transform: translateY(6px); } }
 
 @media (max-width: 720px) {
   .cuerpo { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
-  .lista { border-left: 0; border-top: 1px solid var(--borde); max-height: 30vh; }
+  .lista { border-left: 0; border-top: 1px solid var(--borde); height: 42vh; }
+  .gente { padding: 10px 14px 8px; }
+  .lista ul { max-height: 14vh; }
   #btn-copiar { padding: 8px 10px; }
 }

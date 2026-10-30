@@ -9,6 +9,9 @@ npm start          # http://localhost:3077  (PORT=xxxx para otro puerto)
 
 - Entra con tu nombre y una sala (por defecto `teco2021`); comparte el enlace con «Copiar enlace».
 - Una persona presenta a la vez; si otra pulsa «Presentar», toma el turno.
+- Chat de la sala al lado de la lista de personas. Quien entra tarde ve los últimos 200 mensajes
+  (se guardan en memoria: se borran cuando la sala se vacía o se reinicia el servidor). Con la
+  pestaña escondida, el título muestra los mensajes sin leer; en pantalla completa salen como aviso.
 
 ## Cómo viaja la pantalla
 

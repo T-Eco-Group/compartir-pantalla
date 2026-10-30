@@ -32,6 +32,10 @@ const AVISAR_CONGESTION_CADA = 2000;
 // calidad: llena la cola del módem y TODO lo que usa esa línea se atrasa segundos. Con este tope,
 // al presentador se le pide como mucho SALIDA_MAX_MBPS ÷ espectadores (y nunca más de 4 Mbps).
 const SALIDA_MAX_BPS = (Number(process.env.SALIDA_MAX_MBPS) || 20) * 1e6;
+// Chat: los últimos mensajes de cada sala se guardan (en memoria) para quien entra tarde.
+const CHAT_GUARDAR = 200;
+const CHAT_LARGO = 1000;
+const CHAT_RAFAGA = 8; // mensajes por persona cada 5 s, para que nadie inunde la sala
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -49,7 +53,7 @@ const server = http.createServer((req, res) => {
 });
 
 // salas: nombre -> sala
-// sala:    { gente: Map(id -> persona), presentador, config, guardado: Buffer[], guardadoBytes, ultimoPedido, ultimoAviso }
+// sala:    { gente: Map(id -> persona), presentador, config, guardado: Buffer[], guardadoBytes, ultimoPedido, ultimoAviso, chat: mensaje[] }
 // persona: { ws, nombre, esperaClave, usaAck, cola: [{ t, en }] (enviados sin confirmar) }
 const salas = new Map();
 
@@ -243,15 +247,16 @@ wss.on('connection', (ws) => {
       const nombre = String(msg.name || 'Invitado').slice(0, 40);
       if (!nombreSala) return;
       if (!salas.has(nombreSala)) {
-        salas.set(nombreSala, { gente: new Map(), presentador: null, config: null, guardado: [], guardadoBytes: 0, ultimoPedido: 0, ultimoAviso: 0, congestionHasta: 0, ultimaMarca: -Infinity, necesitaClave: true });
+        salas.set(nombreSala, { gente: new Map(), presentador: null, config: null, guardado: [], guardadoBytes: 0, ultimoPedido: 0, ultimoAviso: 0, congestionHasta: 0, ultimaMarca: -Infinity, necesitaClave: true, chat: [] });
       }
       sala = salas.get(nombreSala);
       enviarWs(ws, {
         type: 'welcome', id, rtc: canal.disponible(),
         peers: [...sala.gente].map(([pid, p]) => ({ id: pid, name: p.nombre })),
         presenter: sala.presentador,
+        chat: sala.chat,
       });
-      yo = { ws, nombre, esperaClave: true, usaAck: false, cola: [], dc: null };
+      yo = { ws, nombre, esperaClave: true, usaAck: false, cola: [], dc: null, chatVeces: [] };
       sala.gente.set(id, yo);
       aTodos(sala, { type: 'peer-joined', id, name: nombre }, id);
       if (sala.presentador) { ponerAlDia(sala, yo); avisarLimite(sala); }
@@ -289,6 +294,19 @@ wss.on('connection', (ws) => {
         let i = 0;
         while (i < yo.cola.length && yo.cola[i].t <= t) i++;
         if (i) yo.cola.splice(0, i);
+        break;
+      }
+      case 'chat': {
+        const texto = String(msg.text || '').trim().slice(0, CHAT_LARGO);
+        if (!texto) break;
+        const ahora = Date.now();
+        yo.chatVeces = yo.chatVeces.filter((t) => ahora - t < 5000);
+        if (yo.chatVeces.length >= CHAT_RAFAGA) { enviar(yo, { type: 'chat-lento' }); break; }
+        yo.chatVeces.push(ahora);
+        const m = { type: 'chat', id, name: yo.nombre, text: texto, t: ahora };
+        sala.chat.push(m);
+        if (sala.chat.length > CHAT_GUARDAR) sala.chat.shift();
+        aTodos(sala, m);
         break;
       }
       case 'need-key':
