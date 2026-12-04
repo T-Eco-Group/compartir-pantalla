@@ -51,7 +51,8 @@ body {
 .entras-sala { font-size: 13px; }
 .entras-sala strong { color: var(--texto); font-weight: 600; }
 #conectando { margin-top: 14px; }
-/* El aviso está siempre en la página (vacío) y solo cambia su texto: así role="alert" sí se anuncia */
+/* El aviso está siempre en la página (vacío) y solo cambia su texto. app.js lo escribe un momento después
+   de mostrar el lobby: una región viva que aparece de golpe, en vez de cambiar, no se anuncia bien. */
 .error-entrada { margin: 14px 0 0; color: var(--rojo); font-weight: 600; overflow-wrap: anywhere; }
 .error-entrada:empty { margin: 0; }
 form { display: grid; gap: 14px; }

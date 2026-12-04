@@ -86,7 +86,7 @@ const HTML = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
 const CODIGO_APP = fs.readFileSync(path.join(PUBLIC, 'app.js'), 'utf8');
 const CODIGO_PASE = fs.readFileSync(path.join(PUBLIC, 'pase-cliente.js'), 'utf8');
 
-function elementoFalso(id, oculto) {
+function elementoFalso(id, oculto, foco = { actual: null, eventos: [] }) {
   const el = {
     id, hidden: oculto, value: '', textContent: '', className: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0,
     dataset: {}, style: {}, attrs: {}, escuchas: {}, hijos: [],
@@ -97,10 +97,11 @@ function elementoFalso(id, oculto) {
     append(...x) { el.hijos.push(...x); },
     replaceChildren(...x) { el.hijos = x; },
     remove() {},
-    focus() { el.enfocado = true; },
+    focus() { foco.actual = el; foco.eventos.push(`foco:${id}`); },
+    blur() { if (foco.actual === el) foco.actual = null; },
     play: () => Promise.resolve(),
     srcObject: null,
-    querySelector: () => elementoFalso('hijo', false),
+    querySelector: () => elementoFalso('hijo', false, foco),
     querySelectorAll: () => [],
   };
   // El HTML solo entra como texto: lo único que se puede asignar a innerHTML es '' (vaciar).
@@ -118,9 +119,17 @@ function elementoFalso(id, oculto) {
 // historial, enviar(id) }. `pantalla` es lo que devuelve getDisplayMedia.
 function cargarApp({ search = '', almacen = {}, sesion = {}, pantalla = null } = {}) {
   const elementos = new Map();
+  const foco = { actual: null, eventos: [] }; // quién tiene el foco y el orden de lo que pasa en el lobby
   for (const [etiqueta, id] of HTML.matchAll(/<[a-z][^>]*\sid="([^"]+)"[^>]*>/g).map((m) => [m[0], m[1]])) {
-    elementos.set(`#${id}`, elementoFalso(id, /\shidden[\s>]/.test(etiqueta)));
+    elementos.set(`#${id}`, elementoFalso(id, /\shidden[\s>]/.test(etiqueta), foco));
   }
+  // Para comprobar el orden: el lobby se muestra ANTES de que el aviso cambie de texto, y el foco va después.
+  const lobby = elementos.get('#lobby');
+  let ocultoLobby = lobby.hidden;
+  Object.defineProperty(lobby, 'hidden', { get: () => ocultoLobby, set(v) { ocultoLobby = v; foco.eventos.push(v ? 'lobby:oculto' : 'lobby:visible'); } });
+  const aviso = elementos.get('#error-entrada');
+  let textoAviso = '';
+  Object.defineProperty(aviso, 'textContent', { get: () => textoAviso, set(v) { textoAviso = v; foco.eventos.push(v ? 'aviso:texto' : 'aviso:vacio'); } });
   const sockets = [];
   class WebSocketFalso {
     static OPEN = 1;
@@ -141,7 +150,8 @@ function cargarApp({ search = '', almacen = {}, sesion = {}, pantalla = null } =
     title: '',
     querySelector: (sel) => elementos.get(sel) || null,
     addEventListener() {},
-    createElement: () => elementoFalso('nuevo', false),
+    createElement: () => elementoFalso('nuevo', false, foco),
+    get activeElement() { return foco.actual; },
     fullscreenElement: null, hidden: false,
   };
   const contexto = {
@@ -177,7 +187,7 @@ function cargarApp({ search = '', almacen = {}, sesion = {}, pantalla = null } =
   return {
     el: (id) => elementos.get(`#${id}`),
     sockets, temporizadores, almacen: guardado, escrituras, historial,
-    sesion: guardadoSesion, escriturasSesion, portapapeles,
+    sesion: guardadoSesion, escriturasSesion, portapapeles, foco,
     enviar(id) { elementos.get(`#${id}`).escuchas.submit[0]({ preventDefault() {} }); },
   };
 }
@@ -189,6 +199,9 @@ function pantallaFalsa() {
   const pista = { paradas: 0, getSettings: () => ({ width: 1280, height: 720 }), stop() { pista.paradas++; } };
   return { pista, getVideoTracks: () => [pista], getTracks: () => [pista] };
 }
+// El aviso del lobby se escribe un momento después de mostrar el lobby (un timer corto, no el de 2 s
+// de reconectar ni el de 3 s de los avisos). Esto lo deja correr.
+const avisoListo = (app) => app.temporizadores.filter((x) => x.ms <= 300).forEach((x) => x.fn());
 const bienvenida = (extra = {}) => ({ type: 'welcome', id: 'yo1', rtc: false, name: 'Ana Pérez', room: 'teco-python', peers: [], presenter: null, chat: [], ...extra });
 
 test('app.js con pase', async (t) => {
@@ -250,6 +263,7 @@ test('app.js con pase', async (t) => {
     const app = cargarApp({ search: URL_PASE });
     app.sockets[0].abrir();
     app.sockets[0].recibir({ type: 'error', codigo: 'pase-invalido' });
+    avisoListo(app);
     assert.equal(app.el('error-entrada').textContent, 'Este enlace ya no sirve. Pídele al profesor que vuelva a abrir la clase.');
     assert.equal(app.el('lobby').hidden, false);
     assert.equal(app.el('sala').hidden, true);
@@ -343,6 +357,21 @@ test('app.js con pase', async (t) => {
     assert.equal(recarga.el('form-entrar').hidden, false);
   });
 
+  await t.test('pase-invalido tras entrar: el foco no se queda en un botón de la sala escondida', () => {
+    const app = cargarApp({ search: URL_PASE });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir(bienvenida());
+    app.el('btn-presentar').focus();
+    app.sockets[0].close();
+    reconexiones(app)[0].fn();
+    app.sockets[1].abrir();
+    app.sockets[1].recibir({ type: 'error', codigo: 'pase-invalido' });
+    avisoListo(app);
+    assert.equal(app.foco.actual, null);
+    assert.equal(app.el('lobby').hidden, false);
+    assert.equal(app.el('in-sala').attrs['aria-describedby'], undefined, 'con pase no hay campo de sala que describir');
+  });
+
   await t.test('pase-invalido al reconectar mientras presentaba: suelta la captura y vuelve al lobby', async () => {
     const captura = pantallaFalsa();
     const app = cargarApp({ search: URL_PASE, pantalla: captura });
@@ -390,6 +419,7 @@ test('app.js sin pase', async (t) => {
     app.enviar('form-entrar');
     app.sockets[0].abrir();
     app.sockets[0].recibir({ type: 'error', codigo: 'pase-requerido' });
+    avisoListo(app);
     assert.equal(app.el('error-entrada').textContent, 'Esta sala es de una clase de T-Eco. Entra desde la computadora del laboratorio.');
     assert.equal(app.el('lobby').hidden, false);
     assert.equal(app.el('sala').hidden, true);
@@ -403,6 +433,7 @@ test('app.js sin pase', async (t) => {
     app.enviar('form-entrar');
     app.sockets[0].abrir();
     app.sockets[0].recibir({ type: 'error', codigo: 'pase-requerido' });
+    avisoListo(app);
     app.el('in-sala').value = 'otra-sala';
     app.enviar('form-entrar');
     assert.equal(app.el('error-entrada').textContent, '');
@@ -410,5 +441,34 @@ test('app.js sin pase', async (t) => {
     assert.deepEqual(app.sockets[1].enviados, [{ type: 'join', room: 'otra-sala', name: 'Carla' }]);
     app.sockets[1].close();
     assert.equal(reconexiones(app).length, 1, 'tras el reintento sí reconecta si se cae');
+  });
+
+  await t.test('el aviso llega con el lobby ya visible, en otro turno, y el foco va después del texto', () => {
+    const app = cargarApp({ search: '?sala=teco-python' });
+    app.el('in-nombre').value = 'Carla';
+    app.enviar('form-entrar'); // el lobby se oculta
+    app.sockets[0].abrir();
+    app.foco.eventos.length = 0;
+    app.sockets[0].recibir({ type: 'error', codigo: 'pase-requerido' });
+    assert.equal(app.el('lobby').hidden, false);
+    assert.equal(app.el('error-entrada').textContent, '', 'en el mismo turno en que aparece el lobby el aviso sigue vacío');
+    assert.equal(app.foco.actual, null, 'y el foco todavía no se movió');
+    avisoListo(app);
+    assert.equal(app.el('error-entrada').textContent, 'Esta sala es de una clase de T-Eco. Entra desde la computadora del laboratorio.');
+    const orden = app.foco.eventos.filter((e) => e !== 'aviso:vacio');
+    assert.deepEqual(orden, ['lobby:visible', 'aviso:texto', 'foco:in-sala']);
+  });
+
+  await t.test('la sala queda descrita por el aviso mientras este tenga texto', () => {
+    const app = cargarApp({ search: '?sala=teco-python' });
+    app.el('in-nombre').value = 'Carla';
+    app.enviar('form-entrar');
+    app.sockets[0].abrir();
+    app.sockets[0].recibir({ type: 'error', codigo: 'pase-requerido' });
+    assert.equal(app.el('in-sala').attrs['aria-describedby'], undefined, 'antes del texto no se refiere a un aviso vacío');
+    avisoListo(app);
+    assert.equal(app.el('in-sala').attrs['aria-describedby'], 'error-entrada');
+    app.enviar('form-entrar');
+    assert.equal(app.el('in-sala').attrs['aria-describedby'], undefined);
   });
 });

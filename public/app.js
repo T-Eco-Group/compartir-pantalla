@@ -44,6 +44,8 @@ function pasePendiente(nombreSala) {
 const pase = params.pase || (params.sala ? pasePendiente(params.sala) : null);
 let guardadoEn = null;     // clave de sessionStorage donde está el pase de esta pestaña
 let sinReconectar = false; // el servidor dijo que no se entra: no insistir
+let avisoEntrada = null;   // temporizador que escribe el aviso del lobby
+const AVISO_ENTRADA_MS = 200;
 
 function mostrarSala() {
   $('#lobby').hidden = true;
@@ -60,13 +62,22 @@ function noEntra(texto) {
   if (miPantalla) soltarPantalla();
   detenerReceptor();
   cerrarCanalLocal();
+  document.activeElement?.blur?.(); // el foco no se queda en un botón de la sala que se esconde
   $('#sala').hidden = true;
   $('#lobby').hidden = false;
   // Con pase, "Entras como …" sale: el servidor acaba de decir que ese pase no vale.
   $('#entras-como').hidden = true;
-  $('#error-entrada').textContent = texto;
   if (guardadoEn) { try { sessionStorage.removeItem(guardadoEn); } catch {} } // si no, F5 repetiría el rechazo
-  if (!pase) $('#in-sala').focus();
+  // Una región viva que aparece de golpe no se anuncia bien, y el foco que se mueve a la vez la pisa:
+  // primero se muestra el lobby; un momento después solo cambia el texto del aviso y, ya escrito, va el foco.
+  clearTimeout(avisoEntrada);
+  $('#error-entrada').textContent = '';
+  avisoEntrada = setTimeout(() => {
+    $('#error-entrada').textContent = texto;
+    if (pase) return; // con pase no hay campo que enfocar
+    $('#in-sala').setAttribute('aria-describedby', 'error-entrada');
+    $('#in-sala').focus();
+  }, AVISO_ENTRADA_MS);
 }
 
 if (pase) {
@@ -94,7 +105,9 @@ $('#form-entrar').addEventListener('submit', (e) => {
   try { localStorage.setItem('nombre', miNombre); } catch {}
   history.replaceState(null, '', '?sala=' + encodeURIComponent(sala));
   sinReconectar = false;
+  clearTimeout(avisoEntrada);
   $('#error-entrada').textContent = '';
+  $('#in-sala').removeAttribute('aria-describedby');
   mostrarSala();
   conectar();
 });
