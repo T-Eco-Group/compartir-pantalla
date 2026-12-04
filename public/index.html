@@ -17,6 +17,12 @@
       <span>Pantalla Compartida</span>
     </div>
     <p class="sub">Sin cámara ni micrófono. Entra a una sala y presenta tu pantalla para que todos la vean.</p>
+    <!-- Con pase (clase de T-Eco): el nombre y la sala vienen fijados; no hay nada que llenar. -->
+    <div id="entras-como" class="entras" hidden>
+      <p class="entras-nombre">Entras como <strong id="pase-nombre"></strong></p>
+      <p class="entras-sala gris">Sala <strong id="pase-sala"></strong></p>
+      <p id="conectando" class="gris">Conectando…</p>
+    </div>
     <form id="form-entrar">
       <label>Tu nombre
         <input id="in-nombre" maxlength="40" placeholder="Ej. José" required autocomplete="name">
@@ -26,6 +32,7 @@
       </label>
       <button class="btn primario grande" type="submit">Entrar a la sala</button>
     </form>
+    <p id="error-entrada" class="error-entrada" role="alert"></p>
   </div>
 </section>
 
@@ -89,6 +96,7 @@
 </section>
 
 <div class="avisos" id="avisos"></div>
+<script src="/pase-cliente.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

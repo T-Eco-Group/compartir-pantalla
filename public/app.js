@@ -33,10 +33,74 @@ const CODECS_RESPALDO = ['vp8', 'avc1.4D402A', 'avc1.42E02A', 'vp09.00.40.08'];
 const CABECERA = 17;                // 1 byte tipo + 8 marca de tiempo + 8 hora de envío
 
 // ---------- Entrada ----------
-const params = new URLSearchParams(location.search);
-$('#in-sala').value = params.get('sala') || 'teco2021';
-try { $('#in-nombre').value = localStorage.getItem('nombre') || ''; } catch {}
-if (params.get('sala')) $('#in-nombre').focus();
+const params = PaseCliente.leerParametros(location.search);
+// Clase de T-Eco: el enlace trae un pase firmado que dice quién entra y a qué sala. Se quita de la
+// barra de direcciones para que nadie lo copie sin querer. Para que F5 no saque al estudiante, se
+// guarda en sessionStorage (solo de esta pestaña, por sala; nunca en la URL ni en localStorage).
+const clavePase = (nombreSala) => `pase:${nombreSala.toLowerCase()}`;
+function pasePendiente(nombreSala) {
+  try { return sessionStorage.getItem(clavePase(nombreSala)) || null; } catch { return null; }
+}
+const pase = params.pase || (params.sala ? pasePendiente(params.sala) : null);
+let guardadoEn = null;     // clave de sessionStorage donde está el pase de esta pestaña
+let sinReconectar = false; // el servidor dijo que no se entra: no insistir
+let avisoEntrada = null;   // temporizador que escribe el aviso del lobby
+const AVISO_ENTRADA_MS = 200;
+
+function olvidarPase() {
+  if (guardadoEn) { try { sessionStorage.removeItem(guardadoEn); } catch {} }
+}
+
+function mostrarSala() {
+  $('#lobby').hidden = true;
+  $('#sala').hidden = false;
+  $('#txt-sala').textContent = sala;
+}
+
+// El servidor no deja entrar (pase que falta o ya no sirve). Se vuelve al lobby con el motivo; la
+// conexión se cierra sin reintentos. Sin pase, el formulario sigue ahí para probar otra sala.
+function noEntra(texto) {
+  sinReconectar = true;
+  ws?.close();
+  // Como al salir: si estaba presentando (o viendo) cuando se cayó la conexión, se suelta todo.
+  if (miPantalla) soltarPantalla();
+  detenerReceptor();
+  cerrarCanalLocal();
+  document.activeElement?.blur?.(); // el foco no se queda en un botón de la sala que se esconde
+  $('#sala').hidden = true;
+  $('#lobby').hidden = false;
+  // Con pase, "Entras como …" sale: el servidor acaba de decir que ese pase no vale.
+  $('#entras-como').hidden = true;
+  olvidarPase(); // si no, F5 repetiría el rechazo
+  // Una región viva que aparece de golpe no se anuncia bien, y el foco que se mueve a la vez la pisa:
+  // primero se muestra el lobby; un momento después solo cambia el texto del aviso y, ya escrito, va el foco.
+  clearTimeout(avisoEntrada);
+  $('#error-entrada').textContent = '';
+  avisoEntrada = setTimeout(() => {
+    $('#error-entrada').textContent = texto;
+    if (pase) return; // con pase no hay campo que enfocar
+    $('#in-sala').setAttribute('aria-describedby', 'error-entrada');
+    $('#in-sala').focus();
+  }, AVISO_ENTRADA_MS);
+}
+
+if (pase) {
+  const datos = PaseCliente.decodificarPase(pase); // solo para mostrar; el nombre bueno llega en el welcome
+  sala = (datos?.sala || params.sala).toLowerCase();
+  miNombre = datos?.nombre || '';
+  guardadoEn = clavePase(sala);
+  if (params.pase) { try { sessionStorage.setItem(guardadoEn, pase); } catch {} }
+  history.replaceState(null, '', sala ? '?sala=' + encodeURIComponent(sala) : location.pathname);
+  $('#form-entrar').hidden = true;
+  $('#entras-como').hidden = false;
+  $('#pase-nombre').textContent = miNombre;
+  $('#pase-sala').textContent = sala;
+  conectar();
+} else {
+  $('#in-sala').value = params.sala || 'teco2021';
+  try { $('#in-nombre').value = localStorage.getItem('nombre') || ''; } catch {}
+  if (params.sala) $('#in-nombre').focus();
+}
 
 $('#form-entrar').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -44,9 +108,11 @@ $('#form-entrar').addEventListener('submit', (e) => {
   sala = $('#in-sala').value.trim().toLowerCase();
   try { localStorage.setItem('nombre', miNombre); } catch {}
   history.replaceState(null, '', '?sala=' + encodeURIComponent(sala));
-  $('#lobby').hidden = true;
-  $('#sala').hidden = false;
-  $('#txt-sala').textContent = sala;
+  sinReconectar = false;
+  clearTimeout(avisoEntrada);
+  $('#error-entrada').textContent = '';
+  $('#in-sala').removeAttribute('aria-describedby');
+  mostrarSala();
   conectar();
 });
 
@@ -55,7 +121,7 @@ function conectar() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', room: sala, name: miNombre }));
+  ws.onopen = () => ws.send(JSON.stringify(pase ? { type: 'join', pase } : { type: 'join', room: sala, name: miNombre }));
   ws.onmessage = (e) => {
     if (typeof e.data === 'string') return alMensaje(JSON.parse(e.data));
     if (!local) alCuadro(e.data); // con el canal local abierto, lo que llegue por aquí es viejo
@@ -63,7 +129,7 @@ function conectar() {
   ws.onclose = () => {
     $('#estado-punto').className = 'punto mal';
     cerrarCanalLocal();
-    if (saliendo) return;
+    if (saliendo || sinReconectar) return;
     detenerReceptor();
     aviso('Se perdió la conexión, reconectando…');
     setTimeout(conectar, 2000);
@@ -176,6 +242,10 @@ function alMensaje(m) {
   switch (m.type) {
     case 'welcome':
       yo = m.id;
+      // El servidor manda el nombre y la sala definitivos (con pase salen del pase).
+      if (typeof m.name === 'string') miNombre = m.name;
+      if (typeof m.room === 'string') sala = m.room;
+      mostrarSala();
       gente.clear();
       gente.set(yo, miNombre);
       for (const p of m.peers) gente.set(p.id, p.name);
@@ -187,6 +257,12 @@ function alMensaje(m) {
       else if (presentador) receptor = new Receptor();
       pintar();
       break;
+
+    case 'error': {
+      const texto = PaseCliente.textoDeError(m.codigo);
+      if (texto) noEntra(texto);
+      break;
+    }
 
     case 'peer-joined':
       gente.set(m.id, m.name);
@@ -672,6 +748,7 @@ $('#btn-copiar').addEventListener('click', async () => {
 
 $('#btn-salir').addEventListener('click', () => {
   saliendo = true;
+  olvidarPase(); // salir a propósito: que el botón "atrás" no vuelva a entrar solo
   if (miPantalla) dejarDePresentar();
   ws?.close();
   location.href = '/';

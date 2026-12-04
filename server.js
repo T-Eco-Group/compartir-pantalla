@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const canal = require('./canal');
+const pase = require('./pase');
 
 const PORT = process.env.PORT || 3077;
 const PUBLIC = path.join(__dirname, 'public');
@@ -37,6 +38,11 @@ const CHAT_GUARDAR = 200;
 const CHAT_LARGO = 1000;
 const CHAT_RAFAGA = 8; // mensajes por persona cada 5 s, para que nadie inunde la sala
 
+// Pone `?v=<versión>` a los .js/.css que el HTML carga con rutas absolutas ("/app.js").
+function versionarHtml(html, version) {
+  return html.replace(/\/(app\.js|estilos\.css|pase-cliente\.js)"/g, `/$1?v=${version}"`);
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   let archivo = path.normalize(path.join(PUBLIC, url.pathname === '/' ? 'index.html' : url.pathname));
@@ -46,14 +52,36 @@ const server = http.createServer((req, res) => {
   if (archivo.endsWith('index.html')) {
     // Cloudflare guarda .js/.css por horas: cada despliegue les pone una versión nueva en la URL.
     res.writeHead(200, { 'Content-Type': TIPOS['.html'], 'Cache-Control': 'no-cache' });
-    return res.end(fs.readFileSync(archivo, 'utf8').replace(/\/(app\.js|estilos\.css)"/g, `/$1?v=${VERSION}"`));
+    return res.end(versionarHtml(fs.readFileSync(archivo, 'utf8'), VERSION));
   }
   res.writeHead(200, { 'Content-Type': TIPOS[path.extname(archivo)] || 'application/octet-stream' });
   fs.createReadStream(archivo).pipe(res);
 });
 
+// Pase de llamada: las salas "teco-*" son de las clases de T-Eco y solo se entra con un pase firmado
+// (lo emite el panel con TECO_CALL_SECRETO). El nombre y la sala salen del pase, no de lo que mande
+// el cliente. Las demás salas siguen abiertas. Respuesta al cliente cuando no entra:
+//   { type: 'error', codigo: 'pase-requerido' | 'pase-invalido' }
+const PREFIJO_CLASE = 'teco-';
+// Un campo de un mensaje solo vale si es texto: String() de un objeto raro ({"toString":1}) lanza.
+const texto = (x) => (typeof x === 'string' ? x : '');
+// Devuelve { sala, nombre } o { error: <codigo> }.
+function quienEntra(msg) {
+  if (msg.pase != null) {
+    const r = pase.verificar(msg.pase, { secreto: process.env.TECO_CALL_SECRETO });
+    if (!r.ok) {
+      console.warn('pase rechazado:', r.motivo);
+      return { error: 'pase-invalido' };
+    }
+    return { sala: String(r.pase.sala).slice(0, 64).toLowerCase(), nombre: String(r.pase.nombre).slice(0, 40) };
+  }
+  const sala = texto(msg.room).slice(0, 64).toLowerCase();
+  if (sala.startsWith(PREFIJO_CLASE)) return { error: 'pase-requerido' };
+  return { sala, nombre: (texto(msg.name) || 'Invitado').slice(0, 40) };
+}
+
 // salas: nombre -> sala
-// sala:    { gente: Map(id -> persona), presentador, config, guardado: Buffer[], guardadoBytes, ultimoPedido, ultimoAviso, chat: mensaje[] }
+// sala:   { gente: Map(id -> persona), presentador, config, guardado: Buffer[], guardadoBytes, ultimoPedido, ultimoAviso, chat: mensaje[] }
 // persona: { ws, nombre, esperaClave, usaAck, cola: [{ t, en }] (enviados sin confirmar) }
 const salas = new Map();
 
@@ -234,24 +262,33 @@ wss.on('connection', (ws) => {
     enviar(yo, { type: 'camino', local: !!dc });
   };
 
-  const alMensaje = (raw, esBinario) => {
+  const procesar = (raw, esBinario) => {
     if (esBinario) {
       if (sala && sala.presentador === id && raw.length > 17) repartir(sala, id, raw);
       return;
     }
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
+    // JSON válido no es lo mismo que mensaje válido: null, números, textos y listas se ignoran
+    // (con `null`, msg.type lanzaba y se llevaba el proceso entero, o sea todas las salas).
+    if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) return;
 
     if (msg.type === 'join' && !sala) {
-      nombreSala = String(msg.room || '').slice(0, 64).toLowerCase();
-      const nombre = String(msg.name || 'Invitado').slice(0, 40);
+      const entrada = quienEntra(msg);
+      if (entrada.error) {
+        // No se entra; la conexión sigue abierta para que el cliente muestre el motivo y pueda reintentar.
+        enviarWs(ws, { type: 'error', codigo: entrada.error });
+        return;
+      }
+      const nombre = entrada.nombre;
+      nombreSala = entrada.sala;
       if (!nombreSala) return;
       if (!salas.has(nombreSala)) {
         salas.set(nombreSala, { gente: new Map(), presentador: null, config: null, guardado: [], guardadoBytes: 0, ultimoPedido: 0, ultimoAviso: 0, congestionHasta: 0, ultimaMarca: -Infinity, necesitaClave: true, chat: [] });
       }
       sala = salas.get(nombreSala);
       enviarWs(ws, {
-        type: 'welcome', id, rtc: canal.disponible(),
+        type: 'welcome', id, rtc: canal.disponible(), name: nombre, room: nombreSala,
         peers: [...sala.gente].map(([pid, p]) => ({ id: pid, name: p.nombre })),
         presenter: sala.presentador,
         chat: sala.chat,
@@ -288,8 +325,8 @@ wss.on('connection', (ws) => {
         break;
       case 'ack': {
         // El espectador confirma que le llegó el cuadro t (y todos los anteriores).
-        const t = Number(msg.t);
-        if (!Number.isFinite(t)) break;
+        const t = msg.t;
+        if (typeof t !== 'number' || !Number.isFinite(t)) break;
         yo.usaAck = true;
         let i = 0;
         while (i < yo.cola.length && yo.cola[i].t <= t) i++;
@@ -297,13 +334,13 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'chat': {
-        const texto = String(msg.text || '').trim().slice(0, CHAT_LARGO);
-        if (!texto) break;
+        const mensaje = texto(msg.text).trim().slice(0, CHAT_LARGO);
+        if (!mensaje) break;
         const ahora = Date.now();
         yo.chatVeces = yo.chatVeces.filter((t) => ahora - t < 5000);
         if (yo.chatVeces.length >= CHAT_RAFAGA) { enviar(yo, { type: 'chat-lento' }); break; }
         yo.chatVeces.push(ahora);
-        const m = { type: 'chat', id, name: yo.nombre, text: texto, t: ahora };
+        const m = { type: 'chat', id, name: yo.nombre, text: mensaje, t: ahora };
         sala.chat.push(m);
         if (sala.chat.length > CHAT_GUARDAR) sala.chat.shift();
         aTodos(sala, m);
@@ -330,7 +367,14 @@ wss.on('connection', (ws) => {
         break;
     }
   };
+  // Red de seguridad: lo que mande un cliente nunca debe tumbar el proceso (y con él todas las salas).
+  // Un mensaje que lance se descarta y se anota el motivo, sin su contenido.
+  const alMensaje = (raw, esBinario) => {
+    try { procesar(raw, esBinario); } catch (e) { console.warn('mensaje descartado:', e.message); }
+  };
   ws.on('message', alMensaje);
+  // Un frame roto o demasiado grande emite 'error'; sin oyente tumba el proceso. Se cierra solo.
+  ws.on('error', (e) => console.warn('conexión descartada:', e.message));
 
   ws.on('close', () => {
     rtc?.cerrar();
@@ -348,12 +392,38 @@ wss.on('connection', (ws) => {
 });
 
 // Limpia conexiones muertas (laptops que se duermen, wifi que se cae).
-setInterval(() => {
+const limpieza = setInterval(() => {
   for (const ws of wss.clients) {
     if (!ws.isAlive) { ws.terminate(); continue; }
     ws.isAlive = false;
     ws.ping();
   }
 }, 25000);
+limpieza.unref(); // no mantiene vivo el proceso: lo mantiene el servidor mientras escucha
 
-server.listen(PORT, () => console.log(`Listo en http://localhost:${PORT}`));
+// Arranca el servidor (puerto 0 = uno libre, útil en las pruebas). Devuelve el puerto real.
+function iniciar(puerto = PORT) {
+  return new Promise((resolver, rechazar) => {
+    // El WebSocketServer repite los errores del servidor HTTP: sin oyente aquí, un puerto ocupado
+    // salía como excepción sin capturar en vez de rechazar la promesa.
+    const alFallar = (e) => { server.off('error', alFallar); wss.off('error', alFallar); rechazar(e); };
+    server.once('error', alFallar);
+    wss.once('error', alFallar);
+    server.listen(puerto, () => {
+      server.off('error', alFallar); wss.off('error', alFallar);
+      resolver(server.address().port);
+    });
+  });
+}
+// Cierra todo, conexiones abiertas incluidas.
+function detener() {
+  for (const ws of wss.clients) ws.terminate();
+  wss.close();
+  return new Promise((resolver) => {
+    server.close(() => resolver());
+    server.closeAllConnections(); // si no, una conexión atascada deja el cierre esperando indefinidamente
+  });
+}
+
+if (require.main === module) server.listen(PORT, () => console.log(`Listo en http://localhost:${PORT}`));
+module.exports = { iniciar, detener, versionarHtml };
