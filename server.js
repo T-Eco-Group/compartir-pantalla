@@ -38,6 +38,11 @@ const CHAT_GUARDAR = 200;
 const CHAT_LARGO = 1000;
 const CHAT_RAFAGA = 8; // mensajes por persona cada 5 s, para que nadie inunde la sala
 
+// Pone `?v=<versión>` a los .js/.css que el HTML carga con rutas absolutas ("/app.js").
+function versionarHtml(html, version) {
+  return html.replace(/\/(app\.js|estilos\.css|pase-cliente\.js)"/g, `/$1?v=${version}"`);
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   let archivo = path.normalize(path.join(PUBLIC, url.pathname === '/' ? 'index.html' : url.pathname));
@@ -47,7 +52,7 @@ const server = http.createServer((req, res) => {
   if (archivo.endsWith('index.html')) {
     // Cloudflare guarda .js/.css por horas: cada despliegue les pone una versión nueva en la URL.
     res.writeHead(200, { 'Content-Type': TIPOS['.html'], 'Cache-Control': 'no-cache' });
-    return res.end(fs.readFileSync(archivo, 'utf8').replace(/\/(app\.js|estilos\.css)"/g, `/$1?v=${VERSION}"`));
+    return res.end(versionarHtml(fs.readFileSync(archivo, 'utf8'), VERSION));
   }
   res.writeHead(200, { 'Content-Type': TIPOS[path.extname(archivo)] || 'application/octet-stream' });
   fs.createReadStream(archivo).pipe(res);
@@ -421,4 +426,4 @@ function detener() {
 }
 
 if (require.main === module) server.listen(PORT, () => console.log(`Listo en http://localhost:${PORT}`));
-module.exports = { iniciar, detener };
+module.exports = { iniciar, detener, versionarHtml };

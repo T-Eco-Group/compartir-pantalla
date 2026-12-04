@@ -105,6 +105,14 @@ test('iniciar rechaza con EADDRINUSE si el puerto está ocupado, en vez de tumba
   assert.equal(salida.error, null);
 });
 
+test('versionarHtml pone ?v= a app.js, estilos.css y pase-cliente.js, y a nada más', () => {
+  const html = '<link rel="stylesheet" href="/estilos.css">\n<script src="/pase-cliente.js"></script>\n<script src="/app.js"></script>\n<script src="/otro.js"></script>';
+  assert.equal(
+    servidor.versionarHtml(html, 'v9'),
+    '<link rel="stylesheet" href="/estilos.css?v=v9">\n<script src="/pase-cliente.js?v=v9"></script>\n<script src="/app.js?v=v9"></script>\n<script src="/otro.js"></script>',
+  );
+});
+
 test.describe('campos con tipo inesperado dentro de un objeto', () => {
   // JSON válido y objeto, pero con un campo que no es del tipo esperado: `{"toString":1}` hace que
   // String()/Number() lancen "Cannot convert object to primitive value".
