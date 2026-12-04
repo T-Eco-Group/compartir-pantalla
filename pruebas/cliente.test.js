@@ -293,15 +293,54 @@ test('app.js con pase', async (t) => {
     assert.equal(app.el('avisos').hijos.at(-1).textContent, `${raro} entró`);
   });
 
-  await t.test('el pase no sale de la memoria: ni al copiar el enlace ni a ningún almacén', async () => {
+  await t.test('el pase solo se guarda en sessionStorage (por sala): ni al copiar el enlace ni en localStorage', async () => {
     const app = cargarApp({ search: URL_PASE });
     app.sockets[0].abrir();
     app.sockets[0].recibir(bienvenida());
     await app.el('btn-copiar').escuchas.click[0]();
     assert.deepEqual(app.portapapeles, ['https://call.test/?sala=teco-python']);
     assert.deepEqual(app.escrituras, [], 'localStorage');
-    assert.deepEqual(app.escriturasSesion, [], 'sessionStorage');
+    assert.deepEqual(app.escriturasSesion, [['pase:teco-python', pase]], 'sessionStorage: solo ese pase, con la clave de su sala');
     assert.deepEqual(app.historial, ['?sala=teco-python']);
+  });
+
+  await t.test('F5: sin ?pase= usa el pase guardado de esa sala y entra solo', () => {
+    const app = cargarApp({ search: '?sala=teco-python', sesion: { 'pase:teco-python': pase } });
+    assert.equal(app.sockets.length, 1);
+    app.sockets[0].abrir();
+    assert.deepEqual(app.sockets[0].enviados, [{ type: 'join', pase }]);
+    assert.equal(app.el('pase-nombre').textContent, 'Ana Pérez');
+    assert.equal(app.el('form-entrar').hidden, true);
+  });
+
+  await t.test('F5: la sala de la URL se busca en minúsculas, como la guarda el cliente', () => {
+    const app = cargarApp({ search: '?sala=TECO-Python', sesion: { 'pase:teco-python': pase } });
+    assert.equal(app.sockets.length, 1);
+  });
+
+  await t.test('F5: un pase guardado para otra sala no se usa', () => {
+    const app = cargarApp({ search: '?sala=teco-python', sesion: { 'pase:teco-otra': pase } });
+    assert.equal(app.sockets.length, 0);
+    assert.equal(app.el('form-entrar').hidden, false);
+    assert.equal(app.el('entras-como').hidden, true);
+  });
+
+  await t.test('un ?pase= nuevo en la URL gana sobre el guardado y lo reemplaza', () => {
+    const nuevo = hacerPase(reclamaciones({ nombre: 'Ana Nueva' }));
+    const app = cargarApp({ search: `?sala=teco-python&pase=${nuevo}`, sesion: { 'pase:teco-python': pase } });
+    app.sockets[0].abrir();
+    assert.deepEqual(app.sockets[0].enviados, [{ type: 'join', pase: nuevo }]);
+    assert.equal(app.sesion['pase:teco-python'], nuevo);
+  });
+
+  await t.test('pase-invalido borra el pase guardado: al recargar no se vuelve a intentar', () => {
+    const app = cargarApp({ search: URL_PASE });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir({ type: 'error', codigo: 'pase-invalido' });
+    assert.deepEqual(app.sesion, {});
+    const recarga = cargarApp({ search: '?sala=teco-python', sesion: app.sesion });
+    assert.equal(recarga.sockets.length, 0);
+    assert.equal(recarga.el('form-entrar').hidden, false);
   });
 
   await t.test('pase-invalido al reconectar mientras presentaba: suelta la captura y vuelve al lobby', async () => {

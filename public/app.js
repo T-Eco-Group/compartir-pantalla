@@ -34,9 +34,15 @@ const CABECERA = 17;                // 1 byte tipo + 8 marca de tiempo + 8 hora 
 
 // ---------- Entrada ----------
 const params = PaseCliente.leerParametros(location.search);
-// Clase de T-Eco: el enlace trae un pase firmado que dice quién entra y a qué sala. Se guarda solo en
-// memoria (para reconectar) y se quita de la barra de direcciones para que nadie lo copie sin querer.
-const pase = params.pase;
+// Clase de T-Eco: el enlace trae un pase firmado que dice quién entra y a qué sala. Se quita de la
+// barra de direcciones para que nadie lo copie sin querer. Para que F5 no saque al estudiante, se
+// guarda en sessionStorage (solo de esta pestaña, por sala; nunca en la URL ni en localStorage).
+const clavePase = (nombreSala) => `pase:${nombreSala.toLowerCase()}`;
+function pasePendiente(nombreSala) {
+  try { return sessionStorage.getItem(clavePase(nombreSala)) || null; } catch { return null; }
+}
+const pase = params.pase || (params.sala ? pasePendiente(params.sala) : null);
+let guardadoEn = null;     // clave de sessionStorage donde está el pase de esta pestaña
 let sinReconectar = false; // el servidor dijo que no se entra: no insistir
 
 function mostrarSala() {
@@ -59,6 +65,7 @@ function noEntra(texto) {
   // Con pase, "Entras como …" sale: el servidor acaba de decir que ese pase no vale.
   $('#entras-como').hidden = true;
   $('#error-entrada').textContent = texto;
+  if (guardadoEn) { try { sessionStorage.removeItem(guardadoEn); } catch {} } // si no, F5 repetiría el rechazo
   if (!pase) $('#in-sala').focus();
 }
 
@@ -66,6 +73,8 @@ if (pase) {
   const datos = PaseCliente.decodificarPase(pase); // solo para mostrar; el nombre bueno llega en el welcome
   sala = (datos?.sala || params.sala).toLowerCase();
   miNombre = datos?.nombre || '';
+  guardadoEn = clavePase(sala);
+  if (params.pase) { try { sessionStorage.setItem(guardadoEn, pase); } catch {} }
   history.replaceState(null, '', sala ? '?sala=' + encodeURIComponent(sala) : location.pathname);
   $('#form-entrar').hidden = true;
   $('#entras-como').hidden = false;
