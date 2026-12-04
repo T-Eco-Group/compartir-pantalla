@@ -38,7 +38,9 @@ function esperar(ws, tipo, ms = 2000) {
     }, ms);
     const vigia = setInterval(() => {
       const m = ws.recibidos.find((x) => x.type === tipo);
-      if (m) { clearTimeout(limite); clearInterval(vigia); resolver(m); }
+      if (m) { clearTimeout(limite); clearInterval(vigia); resolver(m); return; }
+      // Si el servidor ya lanzó una excepción no tiene sentido seguir esperando: se falla al instante.
+      if (caidas.length) { clearTimeout(limite); clearInterval(vigia); rechazar(new Error(`el servidor lanzó: ${caidas[0].message}`)); }
     }, 5);
   });
 }
@@ -87,6 +89,57 @@ test('mensajes que no son objetos', async (t) => {
     assert.deepEqual(bienvenidaB.peers.map((p) => p.name), ['A']);
     assert.deepEqual(caidas, []);
     a.close(); b.close();
+  });
+});
+
+test.describe('campos con tipo inesperado dentro de un objeto', () => {
+  // JSON válido y objeto, pero con un campo que no es del tipo esperado: `{"toString":1}` hace que
+  // String()/Number() lancen "Cannot convert object to primitive value".
+  const raros = ['{"toString":1}', '{}', '[]', '1', 'true'];
+  // Mensaje JSON crudo con `campo` puesto al valor (ya en JSON) sin pasarlo por JSON.stringify.
+  const conCampo = (base, campo, valorJson) => JSON.stringify({ ...base, [campo]: '@@' }).replace('"@@"', valorJson);
+
+  for (const valor of raros) {
+    for (const [campo, base] of [['room', { type: 'join', name: 'a' }], ['name', { type: 'join', room: 'raros-nombre' }], ['pase', { type: 'join', room: 'raros-pase' }]]) {
+      test(`join con ${campo} = ${valor} no tumba el servidor`, async () => {
+        const malo = await conectar();
+        malo.send(conCampo(base, campo, valor));
+        await pausa(50);
+        assert.deepEqual(caidas, [], 'el manejador lanzó una excepción');
+        const bueno = await conectar();
+        enviar(bueno, { type: 'join', room: salaNueva('tras-join'), name: 'Ana' });
+        assert.equal((await esperar(bueno, 'welcome')).type, 'welcome');
+        malo.close(); bueno.close();
+      });
+    }
+
+    for (const [campo, base] of [['text', { type: 'chat' }], ['t', { type: 'ack' }]]) {
+      test(`${base.type} con ${campo} = ${valor} no tumba el servidor y el chat sigue funcionando`, async () => {
+        const sala = salaNueva('raros-sala');
+        const a = await conectar();
+        enviar(a, { type: 'join', room: sala, name: 'A' });
+        await esperar(a, 'welcome');
+        const b = await conectar();
+        enviar(b, { type: 'join', room: sala, name: 'B' });
+        await esperar(b, 'welcome');
+        a.send(conCampo(base, campo, valor));
+        await pausa(50);
+        assert.deepEqual(caidas, [], 'el manejador lanzó una excepción');
+        enviar(a, { type: 'chat', text: 'sigo aquí' });
+        const chat = await esperar(b, 'chat');
+        assert.equal(chat.text, 'sigo aquí');
+        assert.equal(chat.name, 'A');
+        a.close(); b.close();
+      });
+    }
+  }
+
+  test('un room que no es texto no abre sala: el join se ignora', async () => {
+    const ws = await conectar();
+    ws.send('{"type":"join","room":123,"name":"a"}');
+    await pausa(50);
+    assert.deepEqual(ws.recibidos, []);
+    ws.close();
   });
 });
 

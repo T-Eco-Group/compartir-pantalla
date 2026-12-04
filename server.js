@@ -58,6 +58,8 @@ const server = http.createServer((req, res) => {
 // el cliente. Las demás salas siguen abiertas. Respuesta al cliente cuando no entra:
 //   { type: 'error', codigo: 'pase-requerido' | 'pase-invalido' }
 const PREFIJO_CLASE = 'teco-';
+// Un campo de un mensaje solo vale si es texto: String() de un objeto raro ({"toString":1}) lanza.
+const texto = (x) => (typeof x === 'string' ? x : '');
 // Devuelve { sala, nombre } o { error: <codigo> }.
 function quienEntra(msg) {
   if (msg.pase != null) {
@@ -68,9 +70,9 @@ function quienEntra(msg) {
     }
     return { sala: String(r.pase.sala).slice(0, 64).toLowerCase(), nombre: String(r.pase.nombre).slice(0, 40) };
   }
-  const sala = String(msg.room || '').slice(0, 64).toLowerCase();
+  const sala = texto(msg.room).slice(0, 64).toLowerCase();
   if (sala.startsWith(PREFIJO_CLASE)) return { error: 'pase-requerido' };
-  return { sala, nombre: String(msg.name || 'Invitado').slice(0, 40) };
+  return { sala, nombre: (texto(msg.name) || 'Invitado').slice(0, 40) };
 }
 
 // salas: nombre -> sala
@@ -255,7 +257,7 @@ wss.on('connection', (ws) => {
     enviar(yo, { type: 'camino', local: !!dc });
   };
 
-  const alMensaje = (raw, esBinario) => {
+  const procesar = (raw, esBinario) => {
     if (esBinario) {
       if (sala && sala.presentador === id && raw.length > 17) repartir(sala, id, raw);
       return;
@@ -318,8 +320,8 @@ wss.on('connection', (ws) => {
         break;
       case 'ack': {
         // El espectador confirma que le llegó el cuadro t (y todos los anteriores).
-        const t = Number(msg.t);
-        if (!Number.isFinite(t)) break;
+        const t = msg.t;
+        if (typeof t !== 'number' || !Number.isFinite(t)) break;
         yo.usaAck = true;
         let i = 0;
         while (i < yo.cola.length && yo.cola[i].t <= t) i++;
@@ -327,13 +329,13 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'chat': {
-        const texto = String(msg.text || '').trim().slice(0, CHAT_LARGO);
-        if (!texto) break;
+        const mensaje = texto(msg.text).trim().slice(0, CHAT_LARGO);
+        if (!mensaje) break;
         const ahora = Date.now();
         yo.chatVeces = yo.chatVeces.filter((t) => ahora - t < 5000);
         if (yo.chatVeces.length >= CHAT_RAFAGA) { enviar(yo, { type: 'chat-lento' }); break; }
         yo.chatVeces.push(ahora);
-        const m = { type: 'chat', id, name: yo.nombre, text: texto, t: ahora };
+        const m = { type: 'chat', id, name: yo.nombre, text: mensaje, t: ahora };
         sala.chat.push(m);
         if (sala.chat.length > CHAT_GUARDAR) sala.chat.shift();
         aTodos(sala, m);
@@ -359,6 +361,11 @@ wss.on('connection', (ws) => {
         if (typeof msg.candidate === 'string') rtc?.candidato(msg.candidate, msg.mid);
         break;
     }
+  };
+  // Red de seguridad: lo que mande un cliente nunca debe tumbar el proceso (y con él todas las salas).
+  // Un mensaje que lance se descarta y se anota el motivo, sin su contenido.
+  const alMensaje = (raw, esBinario) => {
+    try { procesar(raw, esBinario); } catch (e) { console.warn('mensaje descartado:', e.message); }
   };
   ws.on('message', alMensaje);
   // Un frame roto o demasiado grande emite 'error'; sin oyente tumba el proceso. Se cierra solo.
@@ -399,7 +406,11 @@ function iniciar(puerto = PORT) {
 // Cierra todo, conexiones abiertas incluidas.
 function detener() {
   for (const ws of wss.clients) ws.terminate();
-  return new Promise((resolver) => wss.close(() => server.close(() => resolver())));
+  wss.close();
+  return new Promise((resolver) => {
+    server.close(() => resolver());
+    server.closeAllConnections(); // si no, una conexión atascada deja el cierre esperando indefinidamente
+  });
 }
 
 if (require.main === module) server.listen(PORT, () => console.log(`Listo en http://localhost:${PORT}`));
