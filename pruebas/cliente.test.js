@@ -98,14 +98,25 @@ function elementoFalso(id, oculto) {
     replaceChildren(...x) { el.hijos = x; },
     remove() {},
     focus() { el.enfocado = true; },
+    play: () => Promise.resolve(),
+    srcObject: null,
     querySelector: () => elementoFalso('hijo', false),
     querySelectorAll: () => [],
   };
+  // El HTML solo entra como texto: lo único que se puede asignar a innerHTML es '' (vaciar).
+  Object.defineProperty(el, 'innerHTML', {
+    get: () => '',
+    set(v) {
+      if (v !== '') throw new Error(`innerHTML asignado con ${JSON.stringify(v)} en #${id}`);
+      el.hijos = [];
+    },
+  });
   return el;
 }
 
-// Devuelve { el(id), sockets, temporizadores, almacen, escrituras, historial, enviar(id) }.
-function cargarApp({ search = '', almacen = {} } = {}) {
+// Devuelve { el(id), sockets, temporizadores, almacen, escrituras, sesion, escriturasSesion, portapapeles,
+// historial, enviar(id) }. `pantalla` es lo que devuelve getDisplayMedia.
+function cargarApp({ search = '', almacen = {}, sesion = {}, pantalla = null } = {}) {
   const elementos = new Map();
   for (const [etiqueta, id] of HTML.matchAll(/<[a-z][^>]*\sid="([^"]+)"[^>]*>/g).map((m) => [m[0], m[1]])) {
     elementos.set(`#${id}`, elementoFalso(id, /\shidden[\s>]/.test(etiqueta)));
@@ -122,6 +133,9 @@ function cargarApp({ search = '', almacen = {} } = {}) {
   const temporizadores = [];
   const guardado = { ...almacen };
   const escrituras = [];
+  const guardadoSesion = { ...sesion };
+  const escriturasSesion = [];
+  const portapapeles = [];
   const historial = [];
   const documento = {
     title: '',
@@ -138,11 +152,22 @@ function cargarApp({ search = '', almacen = {} } = {}) {
       getItem: (k) => (k in guardado ? guardado[k] : null),
       setItem: (k, v) => { escrituras.push([k, v]); guardado[k] = v; },
     },
+    sessionStorage: {
+      getItem: (k) => (k in guardadoSesion ? guardadoSesion[k] : null),
+      setItem: (k, v) => { escriturasSesion.push([k, v]); guardadoSesion[k] = v; },
+      removeItem: (k) => { delete guardadoSesion[k]; },
+    },
+    prompt: () => null,
+    VideoEncoder: { isConfigSupported: async () => ({ supported: true }) },
     WebSocket: WebSocketFalso,
     setTimeout: (fn, ms) => { temporizadores.push({ fn, ms }); return temporizadores.length; },
     clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0, cancelAnimationFrame() {},
-    navigator: {}, console, URLSearchParams, TextDecoder, atob, btoa, performance: { now: () => 0 },
+    navigator: {
+      clipboard: { writeText: async (texto) => { portapapeles.push(texto); } },
+      mediaDevices: { getDisplayMedia: async () => pantalla },
+    },
+    console, URLSearchParams, TextDecoder, atob, btoa, performance: { now: () => 0 },
   };
   contexto.window = contexto;
   contexto.self = contexto;
@@ -152,11 +177,18 @@ function cargarApp({ search = '', almacen = {} } = {}) {
   return {
     el: (id) => elementos.get(`#${id}`),
     sockets, temporizadores, almacen: guardado, escrituras, historial,
+    sesion: guardadoSesion, escriturasSesion, portapapeles,
     enviar(id) { elementos.get(`#${id}`).escuchas.submit[0]({ preventDefault() {} }); },
   };
 }
 // Reconectar = un setTimeout de 2 s (los avisos usan otro, de 3 s, para borrarse).
 const reconexiones = (app) => app.temporizadores.filter((x) => x.ms === 2000);
+const turno = () => new Promise((resolver) => setImmediate(resolver)); // deja correr las promesas de app.js
+// Una captura de pantalla falsa: cada pista cuenta cuántas veces la pararon.
+function pantallaFalsa() {
+  const pista = { paradas: 0, getSettings: () => ({ width: 1280, height: 720 }), stop() { pista.paradas++; } };
+  return { pista, getVideoTracks: () => [pista], getTracks: () => [pista] };
+}
 const bienvenida = (extra = {}) => ({ type: 'welcome', id: 'yo1', rtc: false, name: 'Ana Pérez', room: 'teco-python', peers: [], presenter: null, chat: [], ...extra });
 
 test('app.js con pase', async (t) => {
@@ -232,6 +264,25 @@ test('app.js con pase', async (t) => {
     app.sockets[0].abrir();
     assert.deepEqual(app.sockets[0].enviados, [{ type: 'join', pase: 'basura' }]);
     assert.equal(app.el('pase-nombre').textContent, '');
+  });
+
+  await t.test('pase-invalido al reconectar mientras presentaba: suelta la captura y vuelve al lobby', async () => {
+    const captura = pantallaFalsa();
+    const app = cargarApp({ search: URL_PASE, pantalla: captura });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir(bienvenida());
+    await app.el('btn-presentar').escuchas.click[0]();
+    await turno();
+    assert.equal(captura.pista.paradas, 0, 'mientras la conexión sigue, la captura sigue');
+    assert.equal(app.el('video').srcObject, captura, 'se está mostrando la captura propia');
+    app.sockets[0].close();
+    reconexiones(app)[0].fn();
+    app.sockets[1].abrir();
+    app.sockets[1].recibir({ type: 'error', codigo: 'pase-invalido' });
+    assert.equal(captura.pista.paradas, 1, 'la captura se paró');
+    assert.equal(app.el('video').srcObject, null);
+    assert.equal(app.el('lobby').hidden, false);
+    assert.equal(app.el('sala').hidden, true);
   });
 });
 

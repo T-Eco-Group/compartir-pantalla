@@ -50,6 +50,10 @@ function mostrarSala() {
 function noEntra(texto) {
   sinReconectar = true;
   ws?.close();
+  // Como al salir: si estaba presentando (o viendo) cuando se cayó la conexión, se suelta todo.
+  if (miPantalla) soltarPantalla();
+  detenerReceptor();
+  cerrarCanalLocal();
   $('#sala').hidden = true;
   $('#lobby').hidden = false;
   // Con pase, "Entras como …" sale: el servidor acaba de decir que ese pase no vale.
