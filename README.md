@@ -43,6 +43,26 @@ Así, al presentador le cuesta lo mismo 1 espectador que 20.
   en Cloudflare o en su wifi). El servidor también le confirma al presentador lo que sube.
 - En producción Cloudflare guarda los .js/.css 4 h: `server.js` les pone `?v=` nuevo en cada arranque.
 
+## Salas de clase de T-Eco (`teco-*`) y pase firmado
+
+Las salas cuyo nombre empieza por `teco-` son de las clases de T-Eco: solo se entra con un **pase**,
+un JWT (HS256) que firma el panel de T-Eco con el secreto `TECO_CALL_SECRETO` (mínimo 32 caracteres,
+el mismo en el panel y aquí). El pase lleva `nombre` (el de TecoAcademy), `sala`, `sub`, `iat` y `exp`;
+la URL es `/?sala=<sala>&pase=<jwt>`. Con un pase válido, el nombre y la sala salen del pase y el
+cliente no puede cambiarlos. Las demás salas siguen abiertas, con el nombre que cada quien escriba.
+
+- Sin `TECO_CALL_SECRETO` (o con menos de 32 caracteres) las salas `teco-*` quedan cerradas: nunca se abren por falta de configuración.
+- El cliente manda el pase en el mensaje `join`: `{ type: 'join', pase: '<jwt>' }` (`room` y `name` se ignoran si hay pase).
+- Si no se entra, el servidor responde `{ type: 'error', codigo }` y deja la conexión abierta:
+  `pase-requerido` (sala `teco-*` sin pase) o `pase-invalido` (firma mala, vencido, mal formado, o servidor sin secreto).
+  Un pase inválido también se rechaza en una sala normal.
+- Al entrar, `welcome` incluye `name` y `room`: el nombre y la sala con los que quedó la persona.
+
+## Pruebas
+
+`npm test` (node:test, sin dependencias nuevas): arranca el servidor en un puerto libre y lo prueba
+por WebSocket (mensajes que no son objetos, pase válido/vencido/manipulado, salas normales y `teco-*`).
+
 ## Pruebas de carga
 
 `node pruebas/estres.js <url> --espectadores 20 --mbps 2` simula un presentador y N espectadores

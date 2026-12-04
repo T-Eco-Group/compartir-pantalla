@@ -2,7 +2,7 @@ FROM node:22-alpine
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
-COPY server.js canal.js ./
+COPY server.js canal.js pase.js ./
 COPY public ./public
 ENV PORT=3077
 EXPOSE 3077

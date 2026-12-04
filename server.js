@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const canal = require('./canal');
+const pase = require('./pase');
 
 const PORT = process.env.PORT || 3077;
 const PUBLIC = path.join(__dirname, 'public');
@@ -52,8 +53,28 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(archivo).pipe(res);
 });
 
+// Pase de llamada: las salas "teco-*" son de las clases de T-Eco y solo se entra con un pase firmado
+// (lo emite el panel con TECO_CALL_SECRETO). El nombre y la sala salen del pase, no de lo que mande
+// el cliente. Las demás salas siguen abiertas. Respuesta al cliente cuando no entra:
+//   { type: 'error', codigo: 'pase-requerido' | 'pase-invalido' }
+const PREFIJO_CLASE = 'teco-';
+// Devuelve { sala, nombre } o { error: <codigo> }.
+function quienEntra(msg) {
+  if (msg.pase != null) {
+    const r = pase.verificar(msg.pase, { secreto: process.env.TECO_CALL_SECRETO });
+    if (!r.ok) {
+      console.warn('pase rechazado:', r.motivo);
+      return { error: 'pase-invalido' };
+    }
+    return { sala: String(r.pase.sala).slice(0, 64).toLowerCase(), nombre: String(r.pase.nombre).slice(0, 40) };
+  }
+  const sala = String(msg.room || '').slice(0, 64).toLowerCase();
+  if (sala.startsWith(PREFIJO_CLASE)) return { error: 'pase-requerido' };
+  return { sala, nombre: String(msg.name || 'Invitado').slice(0, 40) };
+}
+
 // salas: nombre -> sala
-// sala:    { gente: Map(id -> persona), presentador, config, guardado: Buffer[], guardadoBytes, ultimoPedido, ultimoAviso, chat: mensaje[] }
+// sala:   { gente: Map(id -> persona), presentador, config, guardado: Buffer[], guardadoBytes, ultimoPedido, ultimoAviso, chat: mensaje[] }
 // persona: { ws, nombre, esperaClave, usaAck, cola: [{ t, en }] (enviados sin confirmar) }
 const salas = new Map();
 
@@ -246,15 +267,21 @@ wss.on('connection', (ws) => {
     if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) return;
 
     if (msg.type === 'join' && !sala) {
-      nombreSala = String(msg.room || '').slice(0, 64).toLowerCase();
-      const nombre = String(msg.name || 'Invitado').slice(0, 40);
+      const entrada = quienEntra(msg);
+      if (entrada.error) {
+        // No se entra; la conexión sigue abierta para que el cliente muestre el motivo y pueda reintentar.
+        enviarWs(ws, { type: 'error', codigo: entrada.error });
+        return;
+      }
+      const nombre = entrada.nombre;
+      nombreSala = entrada.sala;
       if (!nombreSala) return;
       if (!salas.has(nombreSala)) {
         salas.set(nombreSala, { gente: new Map(), presentador: null, config: null, guardado: [], guardadoBytes: 0, ultimoPedido: 0, ultimoAviso: 0, congestionHasta: 0, ultimaMarca: -Infinity, necesitaClave: true, chat: [] });
       }
       sala = salas.get(nombreSala);
       enviarWs(ws, {
-        type: 'welcome', id, rtc: canal.disponible(),
+        type: 'welcome', id, rtc: canal.disponible(), name: nombre, room: nombreSala,
         peers: [...sala.gente].map(([pid, p]) => ({ id: pid, name: p.nombre })),
         presenter: sala.presentador,
         chat: sala.chat,
