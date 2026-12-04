@@ -92,6 +92,19 @@ test('mensajes que no son objetos', async (t) => {
   });
 });
 
+test('iniciar rechaza con EADDRINUSE si el puerto está ocupado, en vez de tumbar el proceso', async () => {
+  // El módulo es un servidor único y ya está escuchando en este proceso: se prueba en un proceso
+  // aparte, que ocupa su puerto contra el servidor de las pruebas.
+  const { execFile } = require('node:child_process');
+  const programa = "require('./server').iniciar(Number(process.argv[1])).then(() => console.log('ESCUCHA'), (e) => console.log('RECHAZADO ' + e.code));";
+  const salida = await new Promise((resolver) => {
+    execFile(process.execPath, ['-e', programa, String(puerto)], { cwd: require('node:path').join(__dirname, '..'), env: { ...process.env, SIN_CANAL: '1' }, timeout: 10000 },
+      (error, stdout, stderr) => resolver({ error, stdout: stdout.trim(), stderr }));
+  });
+  assert.equal(salida.stdout, 'RECHAZADO EADDRINUSE', salida.stderr.split('\n').slice(0, 4).join(' | '));
+  assert.equal(salida.error, null);
+});
+
 test.describe('campos con tipo inesperado dentro de un objeto', () => {
   // JSON válido y objeto, pero con un campo que no es del tipo esperado: `{"toString":1}` hace que
   // String()/Number() lancen "Cannot convert object to primitive value".

@@ -399,8 +399,15 @@ limpieza.unref(); // no mantiene vivo el proceso: lo mantiene el servidor mientr
 // Arranca el servidor (puerto 0 = uno libre, útil en las pruebas). Devuelve el puerto real.
 function iniciar(puerto = PORT) {
   return new Promise((resolver, rechazar) => {
-    server.once('error', rechazar);
-    server.listen(puerto, () => { server.off('error', rechazar); resolver(server.address().port); });
+    // El WebSocketServer repite los errores del servidor HTTP: sin oyente aquí, un puerto ocupado
+    // salía como excepción sin capturar en vez de rechazar la promesa.
+    const alFallar = (e) => { server.off('error', alFallar); wss.off('error', alFallar); rechazar(e); };
+    server.once('error', alFallar);
+    wss.once('error', alFallar);
+    server.listen(puerto, () => {
+      server.off('error', alFallar); wss.off('error', alFallar);
+      resolver(server.address().port);
+    });
   });
 }
 // Cierra todo, conexiones abiertas incluidas.
