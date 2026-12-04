@@ -208,6 +208,15 @@ test.describe('pase de llamada en el servidor', () => {
       ws.close();
     });
 
+    test('un nombre de 60 caracteres en el pase entra recortado a los primeros 40', async () => {
+      const largo = `${'A'.repeat(40)}${'B'.repeat(20)}`;
+      const ws = await unirse({ pase: firmar(claimsValidos({ sala: salaNueva('teco-largo'), nombre: largo })) });
+      const bienvenida = await respuesta(ws);
+      assert.equal(bienvenida.type, 'welcome');
+      assert.equal(bienvenida.name, 'A'.repeat(40));
+      ws.close();
+    });
+
     test('un pase de otra sala no abre la sala que pide el cliente', async () => {
       const mia = salaNueva('teco-mia');
       const ajena = salaNueva('teco-ajena');
@@ -342,9 +351,9 @@ test.describe('pase.verificar', () => {
     });
   }
 
-  test('rechaza un nombre de más de 40 caracteres y acepta uno de 40', () => {
-    assert.deepEqual(ver(firmar({ ...base, nombre: 'N'.repeat(41) })), { ok: false, motivo: 'reclamaciones' });
-    assert.equal(ver(firmar({ ...base, nombre: 'N'.repeat(40) })).ok, true);
+  test('recorta un nombre de más de 40 caracteres y deja intacto uno de 40', () => {
+    assert.deepEqual(ver(firmar({ ...base, nombre: `${'N'.repeat(40)}resto` })), { ok: true, pase: { ...base, nombre: 'N'.repeat(40) } });
+    assert.deepEqual(ver(firmar({ ...base, nombre: 'M'.repeat(40) })), { ok: true, pase: { ...base, nombre: 'M'.repeat(40) } });
   });
 
   test('rechaza un pase que vence justo ahora y acepta uno que vence un segundo después', () => {

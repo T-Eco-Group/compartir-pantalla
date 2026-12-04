@@ -5,7 +5,7 @@
 const crypto = require('node:crypto');
 
 const SECRETO_MIN = 32;
-const NOMBRE_MAX = 40; // el mismo tope que el servidor le pone a los nombres
+const NOMBRE_MAX = 40; // el mismo tope que el servidor le pone a los nombres (uno más largo se recorta)
 const ADELANTO_MAX_S = 60; // reloj adelantado que se tolera en iat
 const VIGENCIA_MAX_S = 24 * 3600; // el panel emite 4 h; más de un día no es un pase de clase
 const SEGMENTO = /^[A-Za-z0-9_-]+$/;
@@ -38,13 +38,13 @@ function verificar(token, { secreto, ahora = Math.floor(Date.now() / 1000) } = {
   const c = leerJson(cuerpo);
   if (!esObjeto(c)) return rechazo('reclamaciones');
   const { nombre, sala, sub, iat, exp } = c;
-  if (!esTexto(nombre) || nombre.length > NOMBRE_MAX || !esTexto(sala) || !esTexto(sub)) return rechazo('reclamaciones');
+  if (!esTexto(nombre) || !esTexto(sala) || !esTexto(sub)) return rechazo('reclamaciones');
   if (!Number.isFinite(iat) || !Number.isFinite(exp)) return rechazo('reclamaciones');
 
   if (iat > ahora + ADELANTO_MAX_S) return rechazo('iat');
   if (exp <= iat || exp - iat > VIGENCIA_MAX_S) return rechazo('vigencia');
   if (exp <= ahora) return rechazo('vencido');
-  return { ok: true, pase: { nombre, sala, sub, iat, exp } };
+  return { ok: true, pase: { nombre: nombre.slice(0, NOMBRE_MAX), sala, sub, iat, exp } };
 }
 
 module.exports = { verificar };

@@ -57,6 +57,7 @@ cliente no puede cambiarlos. Las demás salas siguen abiertas, con el nombre que
   `pase-requerido` (sala `teco-*` sin pase) o `pase-invalido` (firma mala, vencido, mal formado, o servidor sin secreto).
   Un pase inválido también se rechaza en una sala normal.
 - Al entrar, `welcome` incluye `name` y `room`: el nombre y la sala con los que quedó la persona.
+- Un `nombre` de más de 40 caracteres no se rechaza: entra recortado a los primeros 40.
 
 ## Pruebas
 
