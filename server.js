@@ -241,6 +241,9 @@ wss.on('connection', (ws) => {
     }
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
+    // JSON válido no es lo mismo que mensaje válido: null, números, textos y listas se ignoran
+    // (con `null`, msg.type lanzaba y se llevaba el proceso entero, o sea todas las salas).
+    if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) return;
 
     if (msg.type === 'join' && !sala) {
       nombreSala = String(msg.room || '').slice(0, 64).toLowerCase();
@@ -331,6 +334,8 @@ wss.on('connection', (ws) => {
     }
   };
   ws.on('message', alMensaje);
+  // Un frame roto o demasiado grande emite 'error'; sin oyente tumba el proceso. Se cierra solo.
+  ws.on('error', (e) => console.warn('conexión descartada:', e.message));
 
   ws.on('close', () => {
     rtc?.cerrar();
@@ -348,12 +353,27 @@ wss.on('connection', (ws) => {
 });
 
 // Limpia conexiones muertas (laptops que se duermen, wifi que se cae).
-setInterval(() => {
+const limpieza = setInterval(() => {
   for (const ws of wss.clients) {
     if (!ws.isAlive) { ws.terminate(); continue; }
     ws.isAlive = false;
     ws.ping();
   }
 }, 25000);
+limpieza.unref(); // no mantiene vivo el proceso: lo mantiene el servidor mientras escucha
 
-server.listen(PORT, () => console.log(`Listo en http://localhost:${PORT}`));
+// Arranca el servidor (puerto 0 = uno libre, útil en las pruebas). Devuelve el puerto real.
+function iniciar(puerto = PORT) {
+  return new Promise((resolver, rechazar) => {
+    server.once('error', rechazar);
+    server.listen(puerto, () => { server.off('error', rechazar); resolver(server.address().port); });
+  });
+}
+// Cierra todo, conexiones abiertas incluidas.
+function detener() {
+  for (const ws of wss.clients) ws.terminate();
+  return new Promise((resolver) => wss.close(() => server.close(() => resolver())));
+}
+
+if (require.main === module) server.listen(PORT, () => console.log(`Listo en http://localhost:${PORT}`));
+module.exports = { iniciar, detener };
