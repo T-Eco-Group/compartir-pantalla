@@ -33,10 +33,46 @@ const CODECS_RESPALDO = ['vp8', 'avc1.4D402A', 'avc1.42E02A', 'vp09.00.40.08'];
 const CABECERA = 17;                // 1 byte tipo + 8 marca de tiempo + 8 hora de envío
 
 // ---------- Entrada ----------
-const params = new URLSearchParams(location.search);
-$('#in-sala').value = params.get('sala') || 'teco2021';
-try { $('#in-nombre').value = localStorage.getItem('nombre') || ''; } catch {}
-if (params.get('sala')) $('#in-nombre').focus();
+const params = PaseCliente.leerParametros(location.search);
+// Clase de T-Eco: el enlace trae un pase firmado que dice quién entra y a qué sala. Se guarda solo en
+// memoria (para reconectar) y se quita de la barra de direcciones para que nadie lo copie sin querer.
+const pase = params.pase;
+let sinReconectar = false; // el servidor dijo que no se entra: no insistir
+
+function mostrarSala() {
+  $('#lobby').hidden = true;
+  $('#sala').hidden = false;
+  $('#txt-sala').textContent = sala;
+}
+
+// El servidor no deja entrar (pase que falta o ya no sirve). Se vuelve al lobby con el motivo; la
+// conexión se cierra sin reintentos. Sin pase, el formulario sigue ahí para probar otra sala.
+function noEntra(texto) {
+  sinReconectar = true;
+  ws?.close();
+  $('#sala').hidden = true;
+  $('#lobby').hidden = false;
+  // Con pase, "Entras como …" sale: el servidor acaba de decir que ese pase no vale.
+  $('#entras-como').hidden = true;
+  $('#error-entrada').textContent = texto;
+  if (!pase) $('#in-sala').focus();
+}
+
+if (pase) {
+  const datos = PaseCliente.decodificarPase(pase); // solo para mostrar; el nombre bueno llega en el welcome
+  sala = (datos?.sala || params.sala).toLowerCase();
+  miNombre = datos?.nombre || '';
+  history.replaceState(null, '', sala ? '?sala=' + encodeURIComponent(sala) : location.pathname);
+  $('#form-entrar').hidden = true;
+  $('#entras-como').hidden = false;
+  $('#pase-nombre').textContent = miNombre;
+  $('#pase-sala').textContent = sala;
+  conectar();
+} else {
+  $('#in-sala').value = params.sala || 'teco2021';
+  try { $('#in-nombre').value = localStorage.getItem('nombre') || ''; } catch {}
+  if (params.sala) $('#in-nombre').focus();
+}
 
 $('#form-entrar').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -44,9 +80,9 @@ $('#form-entrar').addEventListener('submit', (e) => {
   sala = $('#in-sala').value.trim().toLowerCase();
   try { localStorage.setItem('nombre', miNombre); } catch {}
   history.replaceState(null, '', '?sala=' + encodeURIComponent(sala));
-  $('#lobby').hidden = true;
-  $('#sala').hidden = false;
-  $('#txt-sala').textContent = sala;
+  sinReconectar = false;
+  $('#error-entrada').textContent = '';
+  mostrarSala();
   conectar();
 });
 
@@ -55,7 +91,7 @@ function conectar() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', room: sala, name: miNombre }));
+  ws.onopen = () => ws.send(JSON.stringify(pase ? { type: 'join', pase } : { type: 'join', room: sala, name: miNombre }));
   ws.onmessage = (e) => {
     if (typeof e.data === 'string') return alMensaje(JSON.parse(e.data));
     if (!local) alCuadro(e.data); // con el canal local abierto, lo que llegue por aquí es viejo
@@ -63,7 +99,7 @@ function conectar() {
   ws.onclose = () => {
     $('#estado-punto').className = 'punto mal';
     cerrarCanalLocal();
-    if (saliendo) return;
+    if (saliendo || sinReconectar) return;
     detenerReceptor();
     aviso('Se perdió la conexión, reconectando…');
     setTimeout(conectar, 2000);
@@ -176,6 +212,10 @@ function alMensaje(m) {
   switch (m.type) {
     case 'welcome':
       yo = m.id;
+      // El servidor manda el nombre y la sala definitivos (con pase salen del pase).
+      if (typeof m.name === 'string') miNombre = m.name;
+      if (typeof m.room === 'string') sala = m.room;
+      mostrarSala();
       gente.clear();
       gente.set(yo, miNombre);
       for (const p of m.peers) gente.set(p.id, p.name);
@@ -187,6 +227,12 @@ function alMensaje(m) {
       else if (presentador) receptor = new Receptor();
       pintar();
       break;
+
+    case 'error': {
+      const texto = PaseCliente.textoDeError(m.codigo);
+      if (texto) noEntra(texto);
+      break;
+    }
 
     case 'peer-joined':
       gente.set(m.id, m.name);

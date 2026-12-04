@@ -74,3 +74,213 @@ test('texto de los errores de entrada', async (t) => {
     assert.equal(PaseCliente.textoDeError(undefined), null);
   });
 });
+
+// ---------- app.js con un DOM de mentira ----------
+// Se carga el app.js de verdad en un contexto aislado. El DOM se arma a partir de public/index.html
+// (ids y atributo hidden), el WebSocket es falso y los temporizadores se guardan sin correr.
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const PUBLIC = path.join(__dirname, '..', 'public');
+const HTML = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
+const CODIGO_APP = fs.readFileSync(path.join(PUBLIC, 'app.js'), 'utf8');
+const CODIGO_PASE = fs.readFileSync(path.join(PUBLIC, 'pase-cliente.js'), 'utf8');
+
+function elementoFalso(id, oculto) {
+  const el = {
+    id, hidden: oculto, value: '', textContent: '', className: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0,
+    dataset: {}, style: {}, attrs: {}, escuchas: {}, hijos: [],
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    addEventListener(tipo, fn) { (el.escuchas[tipo] ||= []).push(fn); },
+    setAttribute(k, v) { el.attrs[k] = v; },
+    removeAttribute(k) { delete el.attrs[k]; },
+    append(...x) { el.hijos.push(...x); },
+    replaceChildren(...x) { el.hijos = x; },
+    remove() {},
+    focus() { el.enfocado = true; },
+    querySelector: () => elementoFalso('hijo', false),
+    querySelectorAll: () => [],
+  };
+  return el;
+}
+
+// Devuelve { el(id), sockets, temporizadores, almacen, escrituras, historial, enviar(id) }.
+function cargarApp({ search = '', almacen = {} } = {}) {
+  const elementos = new Map();
+  for (const [etiqueta, id] of HTML.matchAll(/<[a-z][^>]*\sid="([^"]+)"[^>]*>/g).map((m) => [m[0], m[1]])) {
+    elementos.set(`#${id}`, elementoFalso(id, /\shidden[\s>]/.test(etiqueta)));
+  }
+  const sockets = [];
+  class WebSocketFalso {
+    static OPEN = 1;
+    constructor(url) { this.url = url; this.readyState = 0; this.enviados = []; sockets.push(this); }
+    send(datos) { this.enviados.push(JSON.parse(datos)); }
+    close() { this.readyState = 3; this.onclose?.(); }
+    abrir() { this.readyState = 1; this.onopen(); }
+    recibir(msg) { this.onmessage({ data: JSON.stringify(msg) }); }
+  }
+  const temporizadores = [];
+  const guardado = { ...almacen };
+  const escrituras = [];
+  const historial = [];
+  const documento = {
+    title: '',
+    querySelector: (sel) => elementos.get(sel) || null,
+    addEventListener() {},
+    createElement: () => elementoFalso('nuevo', false),
+    fullscreenElement: null, hidden: false,
+  };
+  const contexto = {
+    document: documento,
+    location: { search, host: 'call.test', protocol: 'https:', origin: 'https://call.test', pathname: '/', href: `https://call.test/${search}` },
+    history: { replaceState: (_e, _t, url) => historial.push(url) },
+    localStorage: {
+      getItem: (k) => (k in guardado ? guardado[k] : null),
+      setItem: (k, v) => { escrituras.push([k, v]); guardado[k] = v; },
+    },
+    WebSocket: WebSocketFalso,
+    setTimeout: (fn, ms) => { temporizadores.push({ fn, ms }); return temporizadores.length; },
+    clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+    requestAnimationFrame: () => 0, cancelAnimationFrame() {},
+    navigator: {}, console, URLSearchParams, TextDecoder, atob, btoa, performance: { now: () => 0 },
+  };
+  contexto.window = contexto;
+  contexto.self = contexto;
+  vm.createContext(contexto);
+  vm.runInContext(CODIGO_PASE, contexto);
+  vm.runInContext(CODIGO_APP, contexto);
+  return {
+    el: (id) => elementos.get(`#${id}`),
+    sockets, temporizadores, almacen: guardado, escrituras, historial,
+    enviar(id) { elementos.get(`#${id}`).escuchas.submit[0]({ preventDefault() {} }); },
+  };
+}
+// Reconectar = un setTimeout de 2 s (los avisos usan otro, de 3 s, para borrarse).
+const reconexiones = (app) => app.temporizadores.filter((x) => x.ms === 2000);
+const bienvenida = (extra = {}) => ({ type: 'welcome', id: 'yo1', rtc: false, name: 'Ana Pérez', room: 'teco-python', peers: [], presenter: null, chat: [], ...extra });
+
+test('app.js con pase', async (t) => {
+  const pase = hacerPase(reclamaciones());
+  const URL_PASE = `?sala=teco-python&pase=${pase}`;
+
+  await t.test('entra solo, sin clic, mandando solo el pase', () => {
+    const app = cargarApp({ search: URL_PASE });
+    assert.equal(app.sockets.length, 1);
+    app.sockets[0].abrir();
+    assert.deepEqual(app.sockets[0].enviados, [{ type: 'join', pase }]);
+  });
+
+  await t.test('no pide el nombre: muestra "Entras como" con el nombre y la sala del pase', () => {
+    const app = cargarApp({ search: URL_PASE });
+    assert.equal(app.el('entras-como').hidden, false);
+    assert.equal(app.el('pase-nombre').textContent, 'Ana Pérez');
+    assert.equal(app.el('pase-sala').textContent, 'teco-python');
+    assert.equal(app.el('form-entrar').hidden, true);
+  });
+
+  await t.test('quita el pase de la URL visible y deja la sala', () => {
+    const app = cargarApp({ search: URL_PASE });
+    assert.deepEqual(app.historial, ['?sala=teco-python']);
+  });
+
+  await t.test('no toca localStorage "nombre": ni lo lee para mostrarlo ni lo sobrescribe', () => {
+    const app = cargarApp({ search: URL_PASE, almacen: { nombre: 'Beto' } });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir(bienvenida());
+    assert.deepEqual(app.escrituras, []);
+    assert.equal(app.almacen.nombre, 'Beto');
+    assert.equal(app.el('in-nombre').value, '');
+  });
+
+  await t.test('al llegar el welcome pasa del lobby a la sala', () => {
+    const app = cargarApp({ search: URL_PASE });
+    assert.equal(app.el('lobby').hidden, false);
+    assert.equal(app.el('sala').hidden, true);
+    app.sockets[0].abrir();
+    app.sockets[0].recibir(bienvenida());
+    assert.equal(app.el('lobby').hidden, true);
+    assert.equal(app.el('sala').hidden, false);
+    assert.equal(app.el('txt-sala').textContent, 'teco-python');
+  });
+
+  await t.test('si la conexión se cae, reconecta con el mismo pase guardado en memoria', () => {
+    const app = cargarApp({ search: URL_PASE });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir(bienvenida());
+    app.sockets[0].close();
+    assert.equal(reconexiones(app).length, 1);
+    reconexiones(app)[0].fn();
+    app.sockets[1].abrir();
+    assert.deepEqual(app.sockets[1].enviados, [{ type: 'join', pase }]);
+  });
+
+  await t.test('pase-invalido: muestra el aviso en el lobby y NO reconecta', () => {
+    const app = cargarApp({ search: URL_PASE });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir({ type: 'error', codigo: 'pase-invalido' });
+    assert.equal(app.el('error-entrada').textContent, 'Este enlace ya no sirve. Pídele al profesor que vuelva a abrir la clase.');
+    assert.equal(app.el('lobby').hidden, false);
+    assert.equal(app.el('sala').hidden, true);
+    assert.equal(app.el('entras-como').hidden, true, 'no se sigue diciendo "Entras como" con un pase rechazado');
+    assert.equal(app.el('form-entrar').hidden, true);
+    assert.deepEqual(reconexiones(app), []);
+    assert.equal(app.sockets.length, 1);
+  });
+
+  await t.test('un pase que ni se puede leer igual se manda: el servidor decide', () => {
+    const app = cargarApp({ search: '?sala=teco-python&pase=basura' });
+    app.sockets[0].abrir();
+    assert.deepEqual(app.sockets[0].enviados, [{ type: 'join', pase: 'basura' }]);
+    assert.equal(app.el('pase-nombre').textContent, '');
+  });
+});
+
+test('app.js sin pase', async (t) => {
+  await t.test('sigue como hoy: pide el nombre, lo recuerda y no entra solo', () => {
+    const app = cargarApp({ search: '?sala=mi-sala', almacen: { nombre: 'Beto' } });
+    assert.equal(app.sockets.length, 0);
+    assert.equal(app.el('form-entrar').hidden, false);
+    assert.equal(app.el('entras-como').hidden, true);
+    assert.equal(app.el('in-nombre').value, 'Beto');
+    assert.equal(app.el('in-sala').value, 'mi-sala');
+    assert.deepEqual(app.historial, []);
+  });
+
+  await t.test('al enviar el formulario manda sala y nombre, y guarda el nombre', () => {
+    const app = cargarApp({ search: '?sala=mi-sala' });
+    app.el('in-nombre').value = '  Carla ';
+    app.enviar('form-entrar');
+    app.sockets[0].abrir();
+    assert.deepEqual(app.sockets[0].enviados, [{ type: 'join', room: 'mi-sala', name: 'Carla' }]);
+    assert.deepEqual(app.escrituras, [['nombre', 'Carla']]);
+    assert.deepEqual(app.historial, ['?sala=mi-sala']);
+  });
+
+  await t.test('una sala teco-* sin pase: aviso en el lobby, el formulario sigue y no reconecta', () => {
+    const app = cargarApp({ search: '?sala=teco-python' });
+    app.el('in-nombre').value = 'Carla';
+    app.enviar('form-entrar');
+    app.sockets[0].abrir();
+    app.sockets[0].recibir({ type: 'error', codigo: 'pase-requerido' });
+    assert.equal(app.el('error-entrada').textContent, 'Esta sala es de una clase de T-Eco. Entra desde la computadora del laboratorio.');
+    assert.equal(app.el('lobby').hidden, false);
+    assert.equal(app.el('sala').hidden, true);
+    assert.equal(app.el('form-entrar').hidden, false);
+    assert.deepEqual(reconexiones(app), []);
+  });
+
+  await t.test('al volver a intentar, el aviso se borra y se conecta de nuevo', () => {
+    const app = cargarApp({ search: '?sala=teco-python' });
+    app.el('in-nombre').value = 'Carla';
+    app.enviar('form-entrar');
+    app.sockets[0].abrir();
+    app.sockets[0].recibir({ type: 'error', codigo: 'pase-requerido' });
+    app.el('in-sala').value = 'otra-sala';
+    app.enviar('form-entrar');
+    assert.equal(app.el('error-entrada').textContent, '');
+    app.sockets[1].abrir();
+    assert.deepEqual(app.sockets[1].enviados, [{ type: 'join', room: 'otra-sala', name: 'Carla' }]);
+    app.sockets[1].close();
+    assert.equal(reconexiones(app).length, 1, 'tras el reintento sí reconecta si se cae');
+  });
+});
