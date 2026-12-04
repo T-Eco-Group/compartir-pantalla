@@ -357,6 +357,17 @@ test('app.js con pase', async (t) => {
     assert.equal(recarga.el('form-entrar').hidden, false);
   });
 
+  await t.test('Salir borra el pase guardado de esa sala, no el de otras, y no reconecta', () => {
+    const otro = hacerPase(reclamaciones({ sala: 'teco-otra' }));
+    const app = cargarApp({ search: URL_PASE, sesion: { 'pase:teco-otra': otro } });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir(bienvenida());
+    assert.equal(app.sesion['pase:teco-python'], pase);
+    app.el('btn-salir').escuchas.click[0]();
+    assert.deepEqual(app.sesion, { 'pase:teco-otra': otro });
+    assert.deepEqual(reconexiones(app), []);
+  });
+
   await t.test('pase-invalido tras entrar: el foco no se queda en un botón de la sala escondida', () => {
     const app = cargarApp({ search: URL_PASE });
     app.sockets[0].abrir();

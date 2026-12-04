@@ -47,6 +47,10 @@ let sinReconectar = false; // el servidor dijo que no se entra: no insistir
 let avisoEntrada = null;   // temporizador que escribe el aviso del lobby
 const AVISO_ENTRADA_MS = 200;
 
+function olvidarPase() {
+  if (guardadoEn) { try { sessionStorage.removeItem(guardadoEn); } catch {} }
+}
+
 function mostrarSala() {
   $('#lobby').hidden = true;
   $('#sala').hidden = false;
@@ -67,7 +71,7 @@ function noEntra(texto) {
   $('#lobby').hidden = false;
   // Con pase, "Entras como …" sale: el servidor acaba de decir que ese pase no vale.
   $('#entras-como').hidden = true;
-  if (guardadoEn) { try { sessionStorage.removeItem(guardadoEn); } catch {} } // si no, F5 repetiría el rechazo
+  olvidarPase(); // si no, F5 repetiría el rechazo
   // Una región viva que aparece de golpe no se anuncia bien, y el foco que se mueve a la vez la pisa:
   // primero se muestra el lobby; un momento después solo cambia el texto del aviso y, ya escrito, va el foco.
   clearTimeout(avisoEntrada);
@@ -744,6 +748,7 @@ $('#btn-copiar').addEventListener('click', async () => {
 
 $('#btn-salir').addEventListener('click', () => {
   saliendo = true;
+  olvidarPase(); // salir a propósito: que el botón "atrás" no vuelva a entrar solo
   if (miPantalla) dejarDePresentar();
   ws?.close();
   location.href = '/';
