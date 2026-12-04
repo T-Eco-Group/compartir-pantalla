@@ -266,6 +266,44 @@ test('app.js con pase', async (t) => {
     assert.equal(app.el('pase-nombre').textContent, '');
   });
 
+  await t.test('el nombre y la sala del welcome mandan sobre los del pase', () => {
+    const app = cargarApp({ search: URL_PASE });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir(bienvenida({ name: 'Ana (recortada)', room: 'teco-otra' }));
+    assert.equal(app.el('txt-sala').textContent, 'teco-otra');
+    const yo = app.el('lista-gente').hijos[0];
+    assert.equal(yo.hijos[1].textContent, 'Ana (recortada) (tú)');
+  });
+
+  await t.test('los nombres y mensajes de otros entran como texto, nunca como HTML', () => {
+    const raro = '<img src=x onerror=1>';
+    const app = cargarApp({ search: URL_PASE });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir(bienvenida({
+      peers: [{ id: 'p2', name: raro }],
+      chat: [{ id: 'p2', name: raro, t: 1, text: '<b>hola</b> https://a.test/x' }],
+    }));
+    app.sockets[0].recibir({ type: 'peer-joined', id: 'p3', name: raro });
+    const filas = app.el('lista-gente').hijos;
+    const deP2 = filas.find((li) => li.hijos[1].textContent === raro);
+    assert.equal(deP2.hijos[0].textContent, '<', 'la inicial también es texto');
+    const mensaje = app.el('mensajes').hijos.find((x) => x.className === 'msg');
+    assert.equal(mensaje.hijos[0].hijos[0].textContent, raro, 'autor del chat');
+    assert.equal(mensaje.hijos[1].hijos[0], '<b>hola</b> ', 'el texto del chat');
+    assert.equal(app.el('avisos').hijos.at(-1).textContent, `${raro} entró`);
+  });
+
+  await t.test('el pase no sale de la memoria: ni al copiar el enlace ni a ningún almacén', async () => {
+    const app = cargarApp({ search: URL_PASE });
+    app.sockets[0].abrir();
+    app.sockets[0].recibir(bienvenida());
+    await app.el('btn-copiar').escuchas.click[0]();
+    assert.deepEqual(app.portapapeles, ['https://call.test/?sala=teco-python']);
+    assert.deepEqual(app.escrituras, [], 'localStorage');
+    assert.deepEqual(app.escriturasSesion, [], 'sessionStorage');
+    assert.deepEqual(app.historial, ['?sala=teco-python']);
+  });
+
   await t.test('pase-invalido al reconectar mientras presentaba: suelta la captura y vuelve al lobby', async () => {
     const captura = pantallaFalsa();
     const app = cargarApp({ search: URL_PASE, pantalla: captura });
