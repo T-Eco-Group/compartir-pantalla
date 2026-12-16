@@ -40,7 +40,7 @@ const CHAT_RAFAGA = 8; // mensajes por persona cada 5 s, para que nadie inunde l
 
 // Pone `?v=<versión>` a los .js/.css que el HTML carga con rutas absolutas ("/app.js").
 function versionarHtml(html, version) {
-  return html.replace(/\/(app\.js|estilos\.css|pase-cliente\.js)"/g, `/$1?v=${version}"`);
+  return html.replace(/\/(app\.js|estilos\.css|pase-cliente\.js|gota\.js)"/g, `/$1?v=${version}"`);
 }
 
 const server = http.createServer((req, res) => {
