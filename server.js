@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const canal = require('./canal');
 const pase = require('./pase');
+const hub = require('./hub');
 
 const PORT = process.env.PORT || 3077;
 const PUBLIC = path.join(__dirname, 'public');
@@ -43,8 +44,13 @@ function versionarHtml(html, version) {
   return html.replace(/\/(app\.js|estilos\.css|pase-cliente\.js|gota\.js)"/g, `/$1?v=${version}"`);
 }
 
+// Sin configurar es null: el lobby no ofrece el hub y todo lo demás funciona igual.
+const configHub = hub.leerConfig();
+const conHub = (html) => (configHub ? html.replace('id="con-hub" hidden', 'id="con-hub"') : html);
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (hub.atender(configHub, req, url, res)) return;
   let archivo = path.normalize(path.join(PUBLIC, url.pathname === '/' ? 'index.html' : url.pathname));
   if (!archivo.startsWith(PUBLIC) || !fs.existsSync(archivo) || fs.statSync(archivo).isDirectory()) {
     archivo = path.join(PUBLIC, 'index.html');
@@ -52,7 +58,7 @@ const server = http.createServer((req, res) => {
   if (archivo.endsWith('index.html')) {
     // Cloudflare guarda .js/.css por horas: cada despliegue les pone una versión nueva en la URL.
     res.writeHead(200, { 'Content-Type': TIPOS['.html'], 'Cache-Control': 'no-cache' });
-    return res.end(versionarHtml(fs.readFileSync(archivo, 'utf8'), VERSION));
+    return res.end(conHub(versionarHtml(fs.readFileSync(archivo, 'utf8'), VERSION)));
   }
   res.writeHead(200, { 'Content-Type': TIPOS[path.extname(archivo)] || 'application/octet-stream' });
   fs.createReadStream(archivo).pipe(res);

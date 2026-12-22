@@ -15,10 +15,10 @@ const reclamaciones = (extra = {}) => ({ nombre: 'Ana Pérez', sala: 'teco-pytho
 
 test('parámetros de la URL', async (t) => {
   await t.test('lee sala y pase', () => {
-    assert.deepEqual(PaseCliente.leerParametros('?sala=teco-python&pase=aaa.bbb.ccc'), { sala: 'teco-python', pase: 'aaa.bbb.ccc' });
+    assert.deepEqual(PaseCliente.leerParametros('?sala=teco-python&pase=aaa.bbb.ccc'), { sala: 'teco-python', pase: 'aaa.bbb.ccc', hubFallo: false });
   });
   await t.test('sin parámetros: sala vacía y sin pase', () => {
-    assert.deepEqual(PaseCliente.leerParametros(''), { sala: '', pase: null });
+    assert.deepEqual(PaseCliente.leerParametros(''), { sala: '', pase: null, hubFallo: false });
   });
   await t.test('un pase vacío o de espacios cuenta como sin pase', () => {
     assert.equal(PaseCliente.leerParametros('?sala=x&pase=').pase, null);
@@ -117,7 +117,7 @@ function elementoFalso(id, oculto, foco = { actual: null, eventos: [] }) {
 
 // Devuelve { el(id), sockets, temporizadores, almacen, escrituras, sesion, escriturasSesion, portapapeles,
 // historial, enviar(id) }. `pantalla` es lo que devuelve getDisplayMedia.
-function cargarApp({ search = '', almacen = {}, sesion = {}, pantalla = null } = {}) {
+function cargarApp({ search = '', almacen = {}, sesion = {}, pantalla = null, cookies = {} } = {}) {
   const elementos = new Map();
   const foco = { actual: null, eventos: [] }; // quién tiene el foco y el orden de lo que pasa en el lobby
   for (const [etiqueta, id] of HTML.matchAll(/<[a-z][^>]*\sid="([^"]+)"[^>]*>/g).map((m) => [m[0], m[1]])) {
@@ -146,8 +146,14 @@ function cargarApp({ search = '', almacen = {}, sesion = {}, pantalla = null } =
   const escriturasSesion = [];
   const portapapeles = [];
   const historial = [];
+  const galletas = { ...cookies };
   const documento = {
     title: '',
+    get cookie() { return Object.entries(galletas).map(([k, v]) => `${k}=${v}`).join('; '); },
+    set cookie(texto) {
+      const [k, v] = texto.split(';')[0].split('=');
+      if (/max-age=0/i.test(texto)) delete galletas[k]; else galletas[k] = v;
+    },
     querySelector: (sel) => elementos.get(sel) || null,
     addEventListener() {},
     createElement: () => elementoFalso('nuevo', false, foco),
@@ -186,6 +192,7 @@ function cargarApp({ search = '', almacen = {}, sesion = {}, pantalla = null } =
   vm.runInContext(CODIGO_APP, contexto);
   return {
     el: (id) => elementos.get(`#${id}`),
+    galletas, clic(id) { elementos.get(`#${id}`).escuchas.click[0]({ preventDefault() {} }); },
     sockets, temporizadores, almacen: guardado, escrituras, historial,
     sesion: guardadoSesion, escriturasSesion, portapapeles, foco,
     enviar(id) { elementos.get(`#${id}`).escuchas.submit[0]({ preventDefault() {} }); },
@@ -481,5 +488,87 @@ test('app.js sin pase', async (t) => {
     assert.equal(app.el('in-sala').attrs['aria-describedby'], 'error-entrada');
     app.enviar('form-entrar');
     assert.equal(app.el('in-sala').attrs['aria-describedby'], undefined);
+  });
+});
+
+test('sala del año', async (t) => {
+  await t.test('es teco + el año', () => {
+    assert.equal(PaseCliente.salaDelAno(new Date('2026-12-22T15:00:00Z')), 'teco2026');
+    assert.equal(PaseCliente.salaDelAno(new Date('2027-06-01T15:00:00Z')), 'teco2027');
+  });
+  await t.test('cambia a la medianoche de Santo Domingo, no a la del servidor (UTC)', () => {
+    assert.equal(PaseCliente.salaDelAno(new Date('2027-01-01T03:59:59Z')), 'teco2026');
+    assert.equal(PaseCliente.salaDelAno(new Date('2027-01-01T04:00:00Z')), 'teco2027');
+  });
+});
+
+test('app.js con T-Eco Hub', async (t) => {
+  const { COOKIE_NOMBRE, COOKIE_ENTRAR, salaDelAno } = PaseCliente;
+  const ANA = { [COOKIE_NOMBRE]: encodeURIComponent('Ana Pérez') };
+
+  await t.test('al llegar del hub entra directo, con su nombre y sin formulario', () => {
+    const app = cargarApp({ search: '?sala=teco2026', cookies: { ...ANA, [COOKIE_ENTRAR]: '1' } });
+    assert.equal(app.el('lobby').hidden, true);
+    app.sockets[0].abrir();
+    assert.deepEqual(app.sockets[0].enviados, [{ type: 'join', room: 'teco2026', name: 'Ana Pérez' }]);
+    assert.ok(!(COOKIE_ENTRAR in app.galletas), 'entrar directo vale una sola vez');
+  });
+
+  await t.test('si abre la página directo solo se le pide la sala', () => {
+    const app = cargarApp({ cookies: ANA });
+    assert.equal(app.sockets.length, 0);
+    assert.equal(app.el('campo-nombre').hidden, true);
+    assert.equal(app.el('como-hub').hidden, false);
+    assert.equal(app.el('nombre-hub').textContent, 'Ana Pérez');
+    assert.equal(app.el('in-sala').value, salaDelAno());
+    app.el('in-sala').value = 'otra';
+    app.enviar('form-entrar');
+    app.sockets[0].abrir();
+    assert.deepEqual(app.sockets[0].enviados, [{ type: 'join', room: 'otra', name: 'Ana Pérez' }]);
+    assert.deepEqual(app.escrituras, [], 'no pisa el nombre que se escribió como invitado');
+  });
+
+  await t.test('un enlace compartido no mete a nadie solo: hay que darle a entrar', () => {
+    const app = cargarApp({ search: '?sala=otra', cookies: ANA });
+    assert.equal(app.sockets.length, 0);
+    assert.equal(app.el('in-sala').value, 'otra');
+  });
+
+  await t.test('F5 vuelve a la misma sala; después de Salir, no', () => {
+    const app = cargarApp({ search: '?sala=teco2026', cookies: { ...ANA, [COOKIE_ENTRAR]: '1' } });
+    const f5 = cargarApp({ search: '?sala=teco2026', cookies: ANA, sesion: app.sesion });
+    assert.equal(f5.sockets.length, 1);
+    f5.clic('btn-salir');
+    assert.equal(cargarApp({ search: '?sala=teco2026', cookies: ANA, sesion: f5.sesion }).sockets.length, 0);
+  });
+
+  await t.test('"Usar otro nombre" vuelve a pedir el nombre y olvida el del hub', () => {
+    const app = cargarApp({ cookies: ANA, almacen: { nombre: 'Beto' } });
+    app.clic('otro-nombre');
+    assert.equal(app.el('campo-nombre').hidden, false);
+    assert.equal(app.el('como-hub').hidden, true);
+    assert.equal(app.el('in-nombre').value, 'Beto');
+    assert.ok(!(COOKIE_NOMBRE in app.galletas));
+  });
+
+  await t.test('un pase de clase gana sobre el nombre del hub', () => {
+    const app = cargarApp({ search: `?sala=teco2026&pase=${hacerPase(reclamaciones({ sala: 'teco2026' }))}`, cookies: { ...ANA, [COOKIE_ENTRAR]: '1' } });
+    app.sockets[0].abrir();
+    assert.equal(app.sockets.length, 1);
+    assert.ok(app.sockets[0].enviados[0].pase);
+  });
+
+  await t.test('si el hub falla, lo dice y deja entrar escribiendo el nombre', () => {
+    const app = cargarApp({ search: '?sala=teco2026&hub=error' });
+    avisoListo(app);
+    assert.match(app.el('error-entrada').textContent, /escribiendo tu nombre/);
+    assert.equal(app.el('campo-nombre').hidden, false);
+    assert.equal(app.sockets.length, 0);
+  });
+
+  await t.test('una cookie ilegible cuenta como sin nombre', () => {
+    const app = cargarApp({ search: '?sala=x', cookies: { [COOKIE_NOMBRE]: '%E0%A4%A', [COOKIE_ENTRAR]: '1' } });
+    assert.equal(app.sockets.length, 0);
+    assert.equal(app.el('campo-nombre').hidden, false);
   });
 });
