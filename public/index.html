@@ -26,13 +26,20 @@
       <p id="conectando" class="gris">Conectando…</p>
     </div>
     <form id="form-entrar">
-      <label>Tu nombre
+      <!-- Quien entró con T-Eco Hub ya tiene nombre: solo se le pide la sala. -->
+      <p id="como-hub" class="como-hub" hidden>
+        <span>Entras como <strong id="nombre-hub"></strong></span>
+        <button type="button" class="enlace" id="otro-nombre">Usar otro nombre</button>
+      </p>
+      <label id="campo-nombre">Tu nombre
         <input id="in-nombre" maxlength="40" placeholder="Ej. José" required autocomplete="name">
       </label>
       <label>Sala
         <input id="in-sala" maxlength="64" placeholder="nombre-de-la-sala" required pattern="[a-zA-Z0-9\-_]+" title="Solo letras, números, guiones">
       </label>
       <button class="btn primario grande" type="submit">Entrar a la sala</button>
+      <!-- El servidor le quita `hidden` si el hub está configurado (server.js). -->
+      <a href="/hub" class="enlace con-hub" id="con-hub" hidden>Entrar con T-Eco Hub</a>
     </form>
     <p id="error-entrada" class="error-entrada" role="alert"></p>
   </div>

@@ -51,6 +51,32 @@ function olvidarPase() {
   if (guardadoEn) { try { sessionStorage.removeItem(guardadoEn); } catch {} }
 }
 
+// Quien entró con T-Eco Hub ya dijo cómo se llama: el formulario solo le pide la sala.
+let nombreHub = PaseCliente.leerCookie(document.cookie, PaseCliente.COOKIE_NOMBRE);
+const borrarCookie = (nombre) => { document.cookie = `${nombre}=; Path=/; Max-Age=0; SameSite=Lax`; };
+// Sala en la que está esta pestaña, para que F5 no lo devuelva al formulario. Solo con nombre del hub.
+const SALA_ABIERTA = 'sala-hub';
+function salaAbierta() {
+  try { return sessionStorage.getItem(SALA_ABIERTA) || ''; } catch { return ''; }
+}
+function olvidarSalaAbierta() {
+  try { sessionStorage.removeItem(SALA_ABIERTA); } catch {}
+}
+const hayHub = !$('#con-hub').hidden; // el servidor lo muestra solo si el hub está configurado
+function pintarNombreHub() {
+  $('#con-hub').hidden = !hayHub || !!nombreHub;
+  $('#campo-nombre').hidden = !!nombreHub;
+  $('#como-hub').hidden = !nombreHub;
+  $('#nombre-hub').textContent = nombreHub;
+  if (nombreHub) $('#in-nombre').value = nombreHub;
+}
+function entrarASala() {
+  if (nombreHub) { try { sessionStorage.setItem(SALA_ABIERTA, sala); } catch {} }
+  history.replaceState(null, '', '?sala=' + encodeURIComponent(sala));
+  mostrarSala();
+  conectar();
+}
+
 function mostrarSala() {
   $('#lobby').hidden = true;
   $('#sala').hidden = false;
@@ -72,6 +98,7 @@ function noEntra(texto) {
   // Con pase, "Entras como …" sale: el servidor acaba de decir que ese pase no vale.
   $('#entras-como').hidden = true;
   olvidarPase(); // si no, F5 repetiría el rechazo
+  olvidarSalaAbierta();
   // Una región viva que aparece de golpe no se anuncia bien, y el foco que se mueve a la vez la pisa:
   // primero se muestra el lobby; un momento después solo cambia el texto del aviso y, ya escrito, va el foco.
   clearTimeout(avisoEntrada);
@@ -97,23 +124,48 @@ if (pase) {
   $('#pase-sala').textContent = sala;
   conectar();
 } else {
-  $('#in-sala').value = params.sala || 'teco2021';
+  $('#in-sala').value = params.sala || PaseCliente.salaDelAno();
   try { $('#in-nombre').value = localStorage.getItem('nombre') || ''; } catch {}
-  if (params.sala) $('#in-nombre').focus();
+  pintarNombreHub();
+  const directo = PaseCliente.leerCookie(document.cookie, PaseCliente.COOKIE_ENTRAR) === '1';
+  if (directo) borrarCookie(PaseCliente.COOKIE_ENTRAR); // vale una sola vez
+  if (nombreHub && params.sala && (directo || salaAbierta() === params.sala.toLowerCase())) {
+    miNombre = nombreHub;
+    sala = params.sala.toLowerCase();
+    entrarASala();
+  } else if (params.hubFallo) {
+    history.replaceState(null, '', '?sala=' + encodeURIComponent(params.sala));
+    avisoEntrada = setTimeout(() => {
+      $('#error-entrada').textContent = 'No pudimos entrar con T-Eco Hub. Puedes entrar escribiendo tu nombre.';
+    }, AVISO_ENTRADA_MS);
+  } else if (params.sala) {
+    $(nombreHub ? '#in-sala' : '#in-nombre').focus();
+  }
 }
 
 $('#form-entrar').addEventListener('submit', (e) => {
   e.preventDefault();
   miNombre = $('#in-nombre').value.trim() || 'Invitado';
   sala = $('#in-sala').value.trim().toLowerCase();
-  try { localStorage.setItem('nombre', miNombre); } catch {}
-  history.replaceState(null, '', '?sala=' + encodeURIComponent(sala));
+  if (!nombreHub) { try { localStorage.setItem('nombre', miNombre); } catch {} }
   sinReconectar = false;
   clearTimeout(avisoEntrada);
   $('#error-entrada').textContent = '';
   $('#in-sala').removeAttribute('aria-describedby');
-  mostrarSala();
-  conectar();
+  entrarASala();
+});
+
+$('#otro-nombre').addEventListener('click', () => {
+  borrarCookie(PaseCliente.COOKIE_NOMBRE);
+  nombreHub = '';
+  try { $('#in-nombre').value = localStorage.getItem('nombre') || ''; } catch { $('#in-nombre').value = ''; }
+  pintarNombreHub();
+  $('#in-nombre').focus();
+});
+
+// Lleva al hub la sala que ya esté escrita (un enlace compartido, por ejemplo).
+$('#con-hub').addEventListener('click', () => {
+  $('#con-hub').href = '/hub?sala=' + encodeURIComponent($('#in-sala').value.trim());
 });
 
 // ---------- Conexión con el servidor ----------
@@ -749,6 +801,7 @@ $('#btn-copiar').addEventListener('click', async () => {
 $('#btn-salir').addEventListener('click', () => {
   saliendo = true;
   olvidarPase(); // salir a propósito: que el botón "atrás" no vuelva a entrar solo
+  olvidarSalaAbierta();
   if (miPantalla) dejarDePresentar();
   ws?.close();
   location.href = '/';
